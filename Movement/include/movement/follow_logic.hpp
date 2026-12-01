@@ -35,6 +35,15 @@ constexpr double kOrbitPeriodFloorS = 5.0;
 constexpr double kOrbitPeriodCeilingS = 600.0;
 constexpr double kDefaultOrbitSpeedMps = 1.5;
 constexpr double kOrbitSpeedCeilingMps = 2.0;
+constexpr double kDefaultPersonHeightM = 1.75;
+constexpr double kDefaultHeadClearanceM = 2.0;
+constexpr double kDefaultVerticalGain = 0.4;
+constexpr double kDefaultVerticalDeadbandM = 0.5;
+constexpr double kDefaultMaxVerticalSpeedMps = 0.3;
+constexpr double kMaxVerticalSpeedCeilingMps = 0.5;
+constexpr double kDefaultMaxVerticalAccelMps2 = 0.25;
+constexpr double kMaxVerticalAccelCeilingMps2 = 1.0;
+constexpr double kMaxBodyDownSpeedMps = 0.75;
 // Orbit yaw is closed-loop on the pixel offset: proportional (the follow gain) plus an integral
 // term that removes the steady offset a constant turn rate would otherwise leave.
 constexpr double kOrbitYawIntegralGain = 30.0;  // deg/s per (normalised offset * second)
@@ -81,6 +90,12 @@ struct FollowParams {
     double max_strafe_accel_m_s2{kDefaultAccelLimit};
     double max_yaw_accel_deg_s2{kDefaultAccelLimit};
     double command_smoothing_s{kDefaultCommandSmoothingS};   // low-pass time constant, 0 = off
+    double person_height_m{kDefaultPersonHeightM};
+    double head_clearance_m{kDefaultHeadClearanceM};
+    double vertical_gain{kDefaultVerticalGain};  // down m/s per metre of altitude error
+    double vertical_deadband_m{kDefaultVerticalDeadbandM};
+    double max_vertical_speed_m_s{kDefaultMaxVerticalSpeedMps};
+    double max_vertical_accel_m_s2{kDefaultMaxVerticalAccelMps2};
 };
 
 struct OrbitParams {
@@ -100,6 +115,7 @@ struct VelocityCommand {
     double forward_m_s{0.0};
     double right_m_s{0.0};
     double yawspeed_deg_s{0.0};
+    double down_m_s{0.0};
 };
 
 struct CameraGeometry {
@@ -155,6 +171,16 @@ struct CameraGeometry {
                                    kYawAccelCeilingDegS2);
     p.command_smoothing_s = clamp(fin(p.command_smoothing_s, kDefaultCommandSmoothingS), 0.0,
                                   kCommandSmoothingCeilingS);
+    p.person_height_m = clamp(fin(p.person_height_m, kDefaultPersonHeightM), 0.5, 3.0);
+    p.head_clearance_m = clamp(fin(p.head_clearance_m, kDefaultHeadClearanceM), 0.0, 10.0);
+    p.vertical_gain = clamp(fin(p.vertical_gain, kDefaultVerticalGain), 0.0, 1.0);
+    p.vertical_deadband_m = clamp(fin(p.vertical_deadband_m, kDefaultVerticalDeadbandM), 0.0, 2.0);
+    p.max_vertical_speed_m_s =
+        clamp(fin(p.max_vertical_speed_m_s, kDefaultMaxVerticalSpeedMps), 0.0,
+              kMaxVerticalSpeedCeilingMps);
+    p.max_vertical_accel_m_s2 =
+        clamp(fin(p.max_vertical_accel_m_s2, kDefaultMaxVerticalAccelMps2), 0.0,
+              kMaxVerticalAccelCeilingMps2);
     return p;
 }
 
@@ -192,6 +218,7 @@ struct CameraGeometry {
                                    -p.max_yaw_rate_deg_s, p.max_yaw_rate_deg_s);
         return cmd;
     }
+
     if (distance_m) {
         const double d = clamp(*distance_m, p.min_distance_m, p.max_distance_m);
         const double distance_error = d - p.safe_distance_m;  // + = too far = move forward
@@ -201,6 +228,45 @@ struct CameraGeometry {
         }
     }
     return cmd;
+}
+
+// Tracking estimates the person's centre. Convert the requested head clearance to a drone
+// altitude, then return a bounded NED-down velocity (positive down, negative up).
+[[nodiscard]] inline double computeHeadClearanceDownVelocity(
+    double drone_altitude_m, double person_altitude_m, const FollowParams& p) {
+    if (!isFinite(drone_altitude_m) || !isFinite(person_altitude_m)) {
+        return 0.0;
+    }
+    const double target_altitude_m =
+        person_altitude_m + p.person_height_m * 0.5 + p.head_clearance_m;
+    const double error_m = drone_altitude_m - target_altitude_m;
+    if (std::abs(error_m) <= p.vertical_deadband_m) {
+        return 0.0;
+    }
+    return clamp(error_m * p.vertical_gain, -p.max_vertical_speed_m_s,
+                 p.max_vertical_speed_m_s);
+}
+
+// Compensate body-frame forward/right velocity for vehicle tilt so the commanded down axis
+// produces the requested NED vertical component.
+[[nodiscard]] inline double bodyDownVelocityForWorldDown(
+    double world_down_m_s, double forward_m_s, double right_m_s, double roll_deg,
+    double pitch_deg) {
+    if (!isFinite(world_down_m_s) || !isFinite(forward_m_s) || !isFinite(right_m_s) ||
+        !isFinite(roll_deg) || !isFinite(pitch_deg)) {
+        return 0.0;
+    }
+    const double roll = roll_deg * kPi / 180.0;
+    const double pitch = pitch_deg * kPi / 180.0;
+    const double denominator = std::cos(roll) * std::cos(pitch);
+    if (std::abs(denominator) < 0.5) {
+        return 0.0;
+    }
+    const double body_down =
+        (world_down_m_s + std::sin(pitch) * forward_m_s -
+         std::sin(roll) * std::cos(pitch) * right_m_s) /
+        denominator;
+    return clamp(body_down, -kMaxBodyDownSpeedMps, kMaxBodyDownSpeedMps);
 }
 
 // Target in view, orbit mode: circle the person at `safe_distance_m`. The sideways speed sets the
@@ -294,6 +360,7 @@ public:
         out_.forward_m_s += alpha * (last_.forward_m_s - out_.forward_m_s);
         out_.right_m_s += alpha * (last_.right_m_s - out_.right_m_s);
         out_.yawspeed_deg_s += alpha * (last_.yawspeed_deg_s - out_.yawspeed_deg_s);
+        out_.down_m_s += alpha * (last_.down_m_s - out_.down_m_s);
         return out_;
     }
 
@@ -304,6 +371,8 @@ private:
         last_.right_m_s = step(last_.right_m_s, wanted.right_m_s, p.max_strafe_accel_m_s2 * dt_s);
         last_.yawspeed_deg_s = step(last_.yawspeed_deg_s, wanted.yawspeed_deg_s,
                                     p.max_yaw_accel_deg_s2 * dt_s);
+        last_.down_m_s = step(last_.down_m_s, wanted.down_m_s,
+                              p.max_vertical_accel_m_s2 * dt_s);
     }
 
     // max_change <= 0 means unlimited.

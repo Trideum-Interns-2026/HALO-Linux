@@ -39,6 +39,17 @@ MovementNode::MovementNode(std::unique_ptr<VehicleInterface> vehicle,
     requested.max_yaw_accel_deg_s2 = declare_parameter("max_yaw_accel_deg_s2", kDefaultAccelLimit);
     requested.command_smoothing_s =
         declare_parameter("command_smoothing_s", kDefaultCommandSmoothingS);
+    requested.person_height_m =
+        declare_parameter("person_height_m", kDefaultPersonHeightM);
+    requested.head_clearance_m =
+        declare_parameter("head_clearance_m", kDefaultHeadClearanceM);
+    requested.vertical_gain = declare_parameter("vertical_gain", kDefaultVerticalGain);
+    requested.vertical_deadband_m =
+        declare_parameter("vertical_deadband_m", kDefaultVerticalDeadbandM);
+    requested.max_vertical_speed_m_s =
+        declare_parameter("max_vertical_speed_m_s", kDefaultMaxVerticalSpeedMps);
+    requested.max_vertical_accel_m_s2 =
+        declare_parameter("max_vertical_accel_m_s2", kDefaultMaxVerticalAccelMps2);
     params_ = sanitize(requested);
 
     OrbitParams orbit;
@@ -54,6 +65,7 @@ MovementNode::MovementNode(std::unique_ptr<VehicleInterface> vehicle,
     max_target_error_m_ = clamp(isFinite(max_target_error) ? max_target_error
                                                           : kDefaultMaxTargetErrorM,
                                 0.0, kMaxTargetErrorCeilingM);
+    altitude_follow_enabled_ = declare_parameter("altitude_follow_enabled", false);
     auto_arm_takeoff_ = declare_parameter("auto_arm_takeoff", false);
     search_timeout_s_ = declare_parameter("search_timeout_s", 0.0);
 
@@ -75,6 +87,8 @@ MovementNode::MovementNode(std::unique_ptr<VehicleInterface> vehicle,
                 "movement: hold %.1f m (%.1f-%.1f), max fwd %.2f m/s, yaw %.0f "
                 "deg/s, search yaw %.0f deg/s (timeout %.0f s), target timeout "
                 "%d ms, auto_arm_takeoff=%s, mavsdk=%s, heading timeout %.1f s, tracking=%s, geolocation=%s, max target error %.1f m (0 = off), "
+                "altitude follow=%s, head clearance %.2f m above %.2f m person, "
+                "max vertical %.2f m/s, "
                 "orbit=%s (%s, %.0f s/lap, max %.2f m/s)",
                 params_.safe_distance_m, params_.min_distance_m, params_.max_distance_m,
                 params_.max_forward_m_s, params_.max_yaw_rate_deg_s,
@@ -83,6 +97,9 @@ MovementNode::MovementNode(std::unique_ptr<VehicleInterface> vehicle,
                 mavsdk_url.empty() ? "(not given)" : mavsdk_url.c_str(), heading_timeout_s,
                 tracking_topic.c_str(),
                 geolocation_topic.c_str(), max_target_error_m_,
+                altitude_follow_enabled_ ? "on" : "off",
+                params_.head_clearance_m, params_.person_height_m,
+                params_.max_vertical_speed_m_s,
                 orbit_.enabled ? "on" : "off", orbit_.clockwise ? "clockwise" : "counter-clockwise",
                 orbit_.period_s, orbit_.max_speed_m_s);
 }
@@ -95,6 +112,12 @@ void MovementNode::onTracking(const tracking_msgs::msg::TrackingState& msg,
     if (!isFinite(person.latitude_deg) || !isFinite(person.longitude_deg) ||
         !isFinite(person.altitude_m) ||
         rejectTargetError(msg.error_x_m, msg.error_y_m, msg.error_z_m, max_target_error_m_)) {
+        RCLCPP_WARN_THROTTLE(
+            get_logger(), *get_clock(), 2000,
+            "Rejected TrackingState: lat=%.9f lon=%.9f alt=%.3f "
+            "error=(%.3f, %.3f, %.3f)",
+            person.latitude_deg, person.longitude_deg, person.altitude_m,
+            msg.error_x_m, msg.error_y_m, msg.error_z_m);
         return;  // a broken or too uncertain position is not a sighting; the target goes stale
     }
     std::lock_guard<std::mutex> lock(state_mutex_);
@@ -200,6 +223,19 @@ void MovementNode::tick(const rclcpp::Time& now) {
     }
     const bool target_is_fresh = target.has_value();
 
+    RCLCPP_DEBUG_THROTTLE(
+        get_logger(), *get_clock(), 1000,
+        "Target freshness: person=%s age=%lld ms, geolocation=%s age=%lld ms, "
+        "camera=%s, heading=%s",
+        have_person ? "yes" : "no",
+        static_cast<long long>(
+            have_person ? (now - tracked_at).nanoseconds() / 1000000 : -1),
+        have_drone ? "yes" : "no",
+        static_cast<long long>(
+            have_drone ? (now - located_at).nanoseconds() / 1000000 : -1),
+        have_camera ? "yes" : "no",
+        state->heading_deg.has_value() ? "yes" : "no");
+
     if (target_is_fresh) {
         search_active_ = false;
         search_gave_up_ = false;
@@ -230,15 +266,24 @@ void MovementNode::tick(const rclcpp::Time& now) {
                                         orbit_state_,
                                         std::chrono::duration<double>(kLoopPeriod).count())
                   : computeFollowCommand(target_x_px, distance, camera, params_);
+        if (altitude_follow_enabled_) {
+            const double world_down_m_s = computeHeadClearanceDownVelocity(
+                drone.altitude_m, person.altitude_m, params_);
+            if (state->roll_deg && state->pitch_deg) {
+                cmd.down_m_s = bodyDownVelocityForWorldDown(
+                    world_down_m_s, cmd.forward_m_s, cmd.right_m_s,
+                    *state->roll_deg, *state->pitch_deg);
+            }
+        }
         last_offset_ = normalizedOffset(target_x_px, camera);
         if (std::abs(cmd.yawspeed_deg_s) > 1e-6) {
             last_turn_sign_ = cmd.yawspeed_deg_s > 0.0 ? 1.0 : -1.0;
         }
         RCLCPP_DEBUG_THROTTLE(get_logger(), *get_clock(), 1000,
                               "%s target x=%.1f px, distance=%.2f m, forward=%.2f m/s, "
-                             "strafe=%.2f m/s, yaw=%.1f deg/s",
+                             "strafe=%.2f m/s, down=%.2f m/s, yaw=%.1f deg/s",
                              orbit_.enabled ? "orbit" : "follow", target_x_px,
-                             distance.value_or(0.0), cmd.forward_m_s, cmd.right_m_s,
+                             distance.value_or(0.0), cmd.forward_m_s, cmd.right_m_s, cmd.down_m_s,
                              cmd.yawspeed_deg_s);
     } else {
         if (!search_active_) {
@@ -275,7 +320,8 @@ void MovementNode::tick(const rclcpp::Time& now) {
 
     cmd = limiter_.apply(cmd, params_, std::chrono::duration<double>(kLoopPeriod).count());
     const Status sent = vehicle_->setVelocityBody(
-        static_cast<float>(cmd.forward_m_s), static_cast<float>(cmd.right_m_s), 0.0F,
+        static_cast<float>(cmd.forward_m_s), static_cast<float>(cmd.right_m_s),
+        static_cast<float>(cmd.down_m_s),
         static_cast<float>(cmd.yawspeed_deg_s));
     if (!sent.ok) {
         RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 2000, "%s", sent.what.c_str());

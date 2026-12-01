@@ -68,12 +68,14 @@ By hand:
 
 1. Open QGroundControl.
 2. Terminal 1: `fly` starts PX4 SITL and Gazebo (`HEADLESS=1 fly` for no window). Leave it running.
+   The workspace model overlay mounts the simulated camera 15 degrees downward.
 3. Terminal 2: `perceive` starts the camera bridge and the YOLO detector (Spark profile only,
    it needs Triton). Detections appear on `/perception/detection`.
 4. Optional: `spawn_person [x] [y] [yaw]` adds a test target (default 5 m ahead, facing the drone).
 5. Arm and take off in QGroundControl.
 6. Start `simlinks` (GPS bridge), then `geolocation` to filter `/gps/fix`, then `tracking` to combine
-   detections, camera calibration, Geolocation output and PX4 attitude.
+   detections, camera calibration, Geolocation output and PX4 attitude. The `tracking` alias includes
+   the matching `camera_pitch_deg:=-15.0` setting; real-camera launch defaults to 0 degrees.
 7. Optional: `ui` (and `groundstation` for the dashboard) to see the positions in a browser.
 
 Check the output with `ros2 topic echo /perception/detection`.
@@ -83,7 +85,9 @@ Geolocation publishes `/geolocation/position`; Tracking publishes `/tracking/pos
 
 `movement` is the Movement service (see [Movement/README.md](Movement/README.md)). It follows
 `/tracking/position` and needs `simlinks`, `geolocation` and `tracking` running, and a vehicle that is
-armed and airborne. The waypoint test is also available:
+armed and airborne. The workspace SITL `movement` alias enables bounded altitude following to keep
+the drone 2 m above the estimated person's head; hardware/direct launches keep the existing altitude
+hold unless explicitly enabled. The separate waypoint test is also available:
 
 ```bash
 ./scripts/move <north_m> <east_m>   # short waypoint test, each offset <= 2 m, vehicle must be airborne

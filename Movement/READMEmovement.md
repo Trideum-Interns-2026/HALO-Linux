@@ -22,10 +22,14 @@ Every 100 ms (`kLoopPeriod`) the node, in this order:
      0.3 m to prevent small range fluctuations from causing constant motion. Speed is capped at
      `max_forward_m_s`, with distance first clamped to `[min_distance_m, max_distance_m]`.
    - No valid range means no forward movement.
+   - With `altitude_follow_enabled:=true`, adjust altitude to hold the configured clearance above
+     the estimated top of the person. Tracking reports the estimated centre, so the target altitude
+     is `person altitude + person_height_m / 2 + head_clearance_m`.
 4. **Target lost**: hold position and yaw at `search_yaw_rate_deg_s` until the target returns. If
    `last_known_search_s` is enabled, first sweep around the last known direction, then continue the
    in-place yaw scan.
-5. Sends the result as a body-frame velocity (altitude is never commanded).
+5. Sends the result as a body-frame velocity. Roll/pitch compensation keeps the vertical component
+   aligned with NED despite the vehicle's tilt; speed and acceleration are bounded.
 
 On Ctrl+C or exit it leaves offboard, which returns PX4 to Hold.
 
@@ -64,6 +68,7 @@ inputs into the pixel column and range the controller uses, then runs the follow
 - person: `/tracking/position` (`tracking_msgs/TrackingState`, LLA)
 - drone: `/geolocation/position` (`geolocation_msgs/GeolocationState`, LLA)
 - drone heading: MAVSDK telemetry `attitude_euler().yaw_deg` (degrees from true north, clockwise)
+- drone roll and pitch: MAVSDK attitude, used to compensate the altitude command
 
 Synthesis (`include/movement/target_geometry.hpp`):
 1. North and east offset of the person from the drone (WGS84 radii at the mean latitude).
@@ -134,6 +139,13 @@ No topics are published.
 | `orbit_period_s` | `30.0` | time for one lap (5-600 s) |
 | `orbit_clockwise` | `false` | direction, seen from above |
 | `max_orbit_speed_m_s` | `1.5` | sideways speed cap while orbiting (hard cap 2.0) |
+| `altitude_follow_enabled` | `false` | enable bounded altitude following; false preserves the existing hardware behavior |
+| `person_height_m` | `1.75` | assumed height used to convert tracked centre altitude to head altitude |
+| `head_clearance_m` | `2.0` | altitude maintained above the estimated head while Tracking is fresh |
+| `vertical_gain` | `0.4` | down speed per metre of altitude error |
+| `vertical_deadband_m` | `0.5` | altitude error below which vertical motion stops |
+| `max_vertical_speed_m_s` | `0.3` | vertical speed cap (hard cap 0.5) |
+| `max_vertical_accel_m_s2` | `0.25` | vertical acceleration cap (hard cap 1.0; 0 = off) |
 | `search_timeout_s` | `0.0` | `0` = scan until found; otherwise hand back to Hold after this long |
 | `auto_arm_takeoff` | `false` | arm and take off by itself; leave off, a human arms the vehicle |
 
@@ -143,12 +155,16 @@ No topics are published.
 simstack up --gui                    # sim stack: fly, simlinks, perception, geolocation, tracking, ui
                                      # (or start those by hand, see the root README)
 # arm and take off in QGroundControl, or: sitl_vehicle arm / sitl_vehicle takeoff 5
-movement                             # ros2 launch movement movement.launch.py
+movement                             # SITL alias enables bounded altitude follow
 ros2 run movement movement_node --ros-args -p safe_distance_m:=8.0
+ros2 launch movement movement.launch.py altitude_follow_enabled:=true  # opt in explicitly
 ```
 
 It needs the whole stack: simlinks, geolocation, tracking (which needs perception) and the vehicle
-airborne. Without fresh tracking and geolocation it runs the target-lost search.
+airborne. The workspace SITL `movement` alias enables bounded altitude follow, while direct launches
+and hardware default to altitude hold. Tracking uses the matching 15-degree downward camera mount
+in the workspace SITL setup. Without fresh tracking and geolocation it runs the target-lost search
+and holds altitude.
 
 ## Test
 

@@ -76,6 +76,53 @@ TEST(Follow, TargetRightOfCentreYawsClockwiseWithoutStrafing) {
     EXPECT_DOUBLE_EQ(v.right_m_s, 0.0);
 }
 
+TEST(VerticalFollow, HoldsTwoMetresAboveTheEstimatedHead) {
+    FollowParams p;
+    p.vertical_deadband_m = 0.0;
+    p.vertical_gain = 0.2;
+    p.max_vertical_speed_m_s = 0.5;
+    p = sanitize(p);
+    const double target_altitude = 10.0 + p.person_height_m * 0.5 + 2.0;
+
+    EXPECT_DOUBLE_EQ(computeHeadClearanceDownVelocity(target_altitude, 10.0, p), 0.0);
+    EXPECT_NEAR(computeHeadClearanceDownVelocity(target_altitude - 0.5, 10.0, p), -0.1, 1e-12);
+    EXPECT_NEAR(computeHeadClearanceDownVelocity(target_altitude + 0.5, 10.0, p), 0.1, 1e-12);
+}
+
+TEST(VerticalFollow, BoundsSpeedAndIgnoresInvalidAltitudes) {
+    FollowParams p;
+    p.vertical_deadband_m = 0.0;
+    p = sanitize(p);
+    const double target_altitude = p.person_height_m * 0.5 + p.head_clearance_m;
+
+    EXPECT_DOUBLE_EQ(
+        computeHeadClearanceDownVelocity(target_altitude + 100.0, 0.0, p),
+        p.max_vertical_speed_m_s);
+    EXPECT_DOUBLE_EQ(
+        computeHeadClearanceDownVelocity(target_altitude - 100.0, 0.0, p),
+        -p.max_vertical_speed_m_s);
+    EXPECT_DOUBLE_EQ(
+        computeHeadClearanceDownVelocity(std::numeric_limits<double>::quiet_NaN(), 0.0, p), 0.0);
+}
+
+TEST(VerticalFollow, CompensatesBodyDownForTiltAndBoundsTheCommand) {
+    const double pitch_deg = 15.0;
+    const double forward_m_s = 0.5;
+    const double world_down_m_s = 0.2;
+    const double body_down = bodyDownVelocityForWorldDown(
+        world_down_m_s, forward_m_s, 0.0, 0.0, pitch_deg);
+    const double projected_world_down =
+        -std::sin(pitch_deg * kPi / 180.0) * forward_m_s +
+        std::cos(pitch_deg * kPi / 180.0) * body_down;
+
+    EXPECT_NEAR(projected_world_down, world_down_m_s, 1e-12);
+    EXPECT_DOUBLE_EQ(bodyDownVelocityForWorldDown(100.0, 0.0, 0.0, 0.0, 0.0),
+                     kMaxBodyDownSpeedMps);
+    EXPECT_DOUBLE_EQ(bodyDownVelocityForWorldDown(0.2, 0.0, 0.0,
+                                                  std::numeric_limits<double>::quiet_NaN(), 0.0),
+                     0.0);
+}
+
 // ---------- follow: distance ----------
 
 struct DistanceCase {

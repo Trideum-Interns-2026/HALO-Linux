@@ -75,13 +75,13 @@ sed -i '/^alias tracking=/d' /etc/bash.bashrc
 sed -i '/^alias geolocation=/d' /etc/bash.bashrc
 # Gazebo sensor stamps use sim time; without this Tracking rejects them as stale and
 # Movement falls back to its search rotation.
-echo "alias tracking='ros2 launch tracking tracking.launch.py use_sim_time:=true'" >> /etc/bash.bashrc
+echo "alias tracking='ros2 launch tracking tracking.launch.py use_sim_time:=true camera_pitch_deg:=-15.0'" >> /etc/bash.bashrc
 echo "alias geolocation='ros2 launch geolocation geolocation.launch.py'" >> /etc/bash.bashrc
 sed -i '/^alias ui=/d' /etc/bash.bashrc
 echo "alias ui='ros2 launch ui ui.launch.py'" >> /etc/bash.bashrc
 # `movement` = the movement service (follows the person over MAVLink offboard velocity)
 sed -i '/^alias movement=/d' /etc/bash.bashrc
-echo "alias movement='ros2 launch movement movement.launch.py'" >> /etc/bash.bashrc
+echo "alias movement='ros2 launch movement movement.launch.py altitude_follow_enabled:=true'" >> /etc/bash.bashrc
 # Whole sim stack in one command (up/down/status; never arms), the web dashboard, and all tests.
 sed -i '/^alias simstack=/d; /^alias groundstation=/d; /^alias halo_test=/d' /etc/bash.bashrc
 echo "alias simstack='/workspace/scripts/sim_stack'" >> /etc/bash.bashrc

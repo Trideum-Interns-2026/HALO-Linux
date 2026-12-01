@@ -470,7 +470,8 @@ def movement_phase(args, fl):
     """Run Movement (follow or orbit) for a while and check what it did to the vehicle."""
     mode = ("orbit" if args.orbit else "follow") + (", tuned gains" if args.tuned else "")
     # debug: the per-command log line is DEBUG, and the checks below count those lines
-    cmd = ["ros2", "launch", "movement", "movement.launch.py", "log_level:=debug"]
+    cmd = ["ros2", "launch", "movement", "movement.launch.py",
+           "altitude_follow_enabled:=true", "log_level:=debug"]
     if args.tuned:
         cmd.append("params_file:=" + TUNED_PARAMS)
     if args.orbit:
@@ -636,7 +637,7 @@ def main(argv=None):
         start("geolocation", ["ros2", "launch", "geolocation", "geolocation.launch.py"]
               + (["params_file:=" + GEOLOCATION_TUNED] if args.tuned else []))
         start("tracking", ["ros2", "launch", "tracking", "tracking.launch.py",
-                           "use_sim_time:=true"])
+                           "use_sim_time:=true", "camera_pitch_deg:=-15.0"])
         if have_triton:
             start("perception", ["ros2", "launch", "perception", "perception.launch.py"]
                   + (["min_confidence:=%g" % VIEW_MIN_CONFIDENCE] if args.views else [])

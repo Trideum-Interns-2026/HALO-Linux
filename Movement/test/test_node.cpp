@@ -22,6 +22,8 @@ struct Velocity {
 struct FakeState {
     std::optional<VehicleState> state;
     std::optional<double> heading_deg{0.0};  // what the fake reports as the drone heading
+    std::optional<double> roll_deg{0.0};
+    std::optional<double> pitch_deg{0.0};
     Status arm_result;
     Status takeoff_result;
     Status offboard_result;
@@ -42,6 +44,8 @@ public:
         }
         VehicleState v = *s_->state;
         v.heading_deg = s_->heading_deg;
+        v.roll_deg = s_->roll_deg;
+        v.pitch_deg = s_->pitch_deg;
         return v;
     }
     Status arm() override { ++s_->arms; return s_->arm_result; }
@@ -86,7 +90,7 @@ double primeVerticalRadius(double lat_deg) {
 }
 
 tracking_msgs::msg::TrackingState trackingMsg(double north_m, double east_m,
-                                              double altitude_m = kDroneAlt) {
+    double altitude_m = kDroneAlt - kDefaultPersonHeightM * 0.5 - kDefaultHeadClearanceM) {
     tracking_msgs::msg::TrackingState m;
     m.latitude_deg = kDroneLat + north_m / meridianRadius(kDroneLat) * kDegPerRad;
     m.longitude_deg = kDroneLon + east_m /
@@ -163,6 +167,7 @@ TEST_F(NodeTest, ParameterDefaultsAreTheOriginalControllersAndSafe) {
     EXPECT_EQ(node->get_parameter("camera_info_topic").as_string(),
               "/camera/front/camera_info");
     EXPECT_FALSE(node->get_parameter("auto_arm_takeoff").as_bool());
+    EXPECT_FALSE(node->get_parameter("altitude_follow_enabled").as_bool());
     EXPECT_DOUBLE_EQ(node->get_parameter("search_timeout_s").as_double(), 0.0);
     EXPECT_DOUBLE_EQ(node->get_parameter("forward_gain").as_double(), 0.35);
     EXPECT_DOUBLE_EQ(node->get_parameter("yaw_gain").as_double(), 1.0);
@@ -177,6 +182,12 @@ TEST_F(NodeTest, ParameterDefaultsAreTheOriginalControllersAndSafe) {
     EXPECT_FALSE(node->get_parameter("orbit_clockwise").as_bool());
     EXPECT_DOUBLE_EQ(node->get_parameter("orbit_period_s").as_double(), 30.0);
     EXPECT_DOUBLE_EQ(node->get_parameter("max_orbit_speed_m_s").as_double(), 1.5);
+    EXPECT_DOUBLE_EQ(node->get_parameter("person_height_m").as_double(), 1.75);
+    EXPECT_DOUBLE_EQ(node->get_parameter("head_clearance_m").as_double(), 2.0);
+    EXPECT_DOUBLE_EQ(node->get_parameter("vertical_gain").as_double(), 0.4);
+    EXPECT_DOUBLE_EQ(node->get_parameter("vertical_deadband_m").as_double(), 0.5);
+    EXPECT_DOUBLE_EQ(node->get_parameter("max_vertical_speed_m_s").as_double(), 0.3);
+    EXPECT_DOUBLE_EQ(node->get_parameter("max_vertical_accel_m_s2").as_double(), 0.25);
 }
 
 TEST_F(NodeTest, ParameterDefaultsOfTheTrackedInputAreSafeAndTheOldOnesAreGone) {
@@ -184,7 +195,7 @@ TEST_F(NodeTest, ParameterDefaultsOfTheTrackedInputAreSafeAndTheOldOnesAreGone) 
     EXPECT_EQ(node->get_parameter("geolocation_topic").as_string(), "/geolocation/position");
     EXPECT_DOUBLE_EQ(node->get_parameter("max_target_error_m").as_double(), 0.0);  // gate off
     EXPECT_FALSE(node->has_parameter("detection_topic"));
-    EXPECT_FALSE(node->has_parameter("person_height_m"));
+    EXPECT_TRUE(node->has_parameter("person_height_m"));
 }
 
 TEST_F(NodeTest, TheErrorGateLimitIsClampedAndNonFiniteMeansOff) {
@@ -321,8 +332,21 @@ TEST_F(NodeTest, CentredPersonAtSafeDistanceCommandsNoMotion) {
     ASSERT_EQ(fake.velocities.size(), 1U);
     EXPECT_NEAR(fake.velocities[0].forward, 0.0F, 1e-4);
     EXPECT_NEAR(fake.velocities[0].right, 0.0F, 1e-6);
-    EXPECT_FLOAT_EQ(fake.velocities[0].down, 0.0F);  // altitude is never commanded
+    EXPECT_FLOAT_EQ(fake.velocities[0].down, 0.0F);
     EXPECT_NEAR(fake.velocities[0].yaw, 0.0F, 1e-6);
+}
+
+TEST_F(NodeTest, ClimbsToTwoMetresAboveEstimatedHead) {
+    FakeState f;
+    auto n = make({{"altitude_follow_enabled", true}, {"vertical_deadband_m", 0.0},
+                   {"vertical_gain", 0.2}}, &f);
+    n->onCameraInfo(cameraInfo());
+    n->onTracking(trackingMsg(6.0, 0.0, 10.0), t(1.0));
+    n->onGeolocation(droneMsg(12.375), t(1.0));
+    n->tick(t(1.1));
+
+    ASSERT_EQ(f.velocities.size(), 1U);
+    EXPECT_NEAR(f.velocities[0].down, -0.1F, 1e-4);
 }
 
 TEST_F(NodeTest, OffCentreTargetTurnsInPlaceBeforeApproaching) {

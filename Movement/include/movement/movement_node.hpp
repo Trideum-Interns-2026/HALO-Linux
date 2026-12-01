@@ -64,6 +64,7 @@ private:
     double last_turn_sign_{1.0};  // sign of the yaw command when last seen (+1 = right)
     int target_timeout_ms_{kDefaultTargetTimeoutMs};
     double max_target_error_m_{kDefaultMaxTargetErrorM};  // 0 = off
+    bool altitude_follow_enabled_{false};
     bool auto_arm_takeoff_{false};
     double search_timeout_s_{0.0};  // 0 = scan until the target returns, as the original did
 

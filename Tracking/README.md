@@ -8,7 +8,8 @@ Height and pixel uncertainty plus Geolocation uncertainty produce per-axis ECEF 
 
 The default camera mount is aligned with the vehicle's forward FRD axis. Configure its fixed
 mounting roll, pitch and yaw if the physical/simulated mount differs. PX4 `VehicleAttitude.q` is
-Hamilton `[w,x,y,z]`, body FRD to earth NED.
+Hamilton `[w,x,y,z]`, body FRD to earth NED. The workspace SITL model tilts the fixed camera down
+15 degrees, so start Tracking with `camera_pitch_deg:=-15.0`; hardware defaults to 0 degrees.
 
 ## Topics
 
@@ -58,6 +59,8 @@ cd /opt/ros2_ws && colcon build \
   --packages-select perception_msgs geolocation_msgs tracking_msgs tracking --symlink-install
 source /opt/ros2_ws/install/setup.bash
 ros2 launch tracking tracking.launch.py use_sim_time:=true
+# Workspace SITL camera mount:
+ros2 launch tracking tracking.launch.py use_sim_time:=true camera_pitch_deg:=-15.0
 ```
 
 For real hardware, omit `use_sim_time:=true`.

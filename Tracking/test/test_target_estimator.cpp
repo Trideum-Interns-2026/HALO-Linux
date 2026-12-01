@@ -26,6 +26,20 @@ TEST(TargetEstimator, ProjectsCenteredPersonUsingPx4NedAttitude) {
     EXPECT_GT(estimate.error_ecef_3sigma_m[2], 0.0);
 }
 
+TEST(TargetEstimator, DownwardCameraMountEstimatesTargetBelowTheDrone) {
+    const tracking::DetectionBox detection{0.9, 270.0, 190.0, 370.0, 290.0};
+    const tracking::CameraIntrinsics camera{500.0, 500.0, 320.0, 240.0};
+    const tracking::GeodeticPosition drone{0.0, 0.0, 100.0};
+    const std::array<double, 3> drone_error{0.3, 0.3, 0.3};
+    const tracking::Quaternion identity{1.0, 0.0, 0.0, 0.0};
+
+    const auto estimate = tracking::estimateTarget(
+        detection, camera, drone, drone_error, identity,
+        1.75, 0.15, 2.0, 0.0, -15.0 * tracking::kPi / 180.0, 0.0, 0.5);
+
+    EXPECT_LT(estimate.position.altitude_m, drone.altitude_m);
+}
+
 TEST(TargetEstimator, RejectsInvalidAndLowConfidenceBoxes) {
     const tracking::CameraIntrinsics camera{500.0, 500.0, 320.0, 240.0};
     const tracking::GeodeticPosition drone{34.7, -86.6, 200.0};
