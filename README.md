@@ -1,148 +1,209 @@
-# HALO
+HALO
+Repo for the HALO drone project
 
-HALO is a police-support drone, developed in simulation: PX4 SITL + Gazebo Harmonic +
-ROS 2 Jazzy, controlled over MAVSDK/MAVLink and monitored in QGroundControl.
+Officers often face dangerous situations where human lives are at risk. To assist the police department, we will use a drone to allow officers to monitor areas that could be dangerous for a person. Our goal is to design and test a drone system within budget, capable of safely assisting the Police Department with target pursuit operations and surveillance through QGroundControl simulation algorithms.
 
-Officers often face dangerous situations where human lives are at risk. HALO lets officers
-monitor and pursue targets in areas that could be dangerous for a person, with a drone system
-designed and tested within budget.
 
-The system is split into microservices, each with its own owner, interface and tests.
-**Read [AGENTS.md](AGENTS.md) for the architecture, service table, rules and data flow.**
+# Prerequisites
+Docker
+WSL2
+Ubuntu
+ROS 2 jazzy
+QGroundControl
 
-| Service | Job | Code |
-| --- | --- | --- |
-| Perception | Find a person in camera images, publish `perception_msgs/Detection` | [Perception/](Perception/README.md), `perception_msgs/` |
-| Geolocation | Estimate the drone's own position | [`Geolocation/`](Geolocation/README.md), [`geolocation_msgs/`](geolocation_msgs/) |
-| Tracking | Estimate the person's position | [`Tracking/`](Tracking/README.md), [`tracking_msgs/`](tracking_msgs/) |
-| Movement | Follow the tracked person, commanded over MAVLink | [`Movement/`](Movement/README.md) |
-| UI/UX | Web view of the drone's data through a ROS bridge node | [`UI/`](UI/README.md) (bridge node), [`GroundstationAPI/`](GroundstationAPI/README.md) (web API + dashboard) |
+# Running C++ programs
+From the repository root, run:
 
-## Common commands
-
-Run inside the dev container. Each command is described in its service README.
-
-```bash
-fly                          # PX4 SITL + Gazebo (HEADLESS=1 fly for no window); leave it running
-simlinks                     # sim only: GPS bridge and uXRCE-DDS agent; run next to fly
-perceive                     # camera bridge + YOLO detector (Spark profile, needs Triton)
-geolocation                  # drone position service
-tracking                     # person position service
-ui                           # UI bridge node (posts to the web API)
-movement                     # follow service; needs an armed, airborne vehicle
-spawn_person [x] [y] [yaw]   # sim only: test target, default 5 0 0 (5 m ahead, facing the drone)
-simstack up [--gui]          # sim only: whole sim stack in one command, left running
-simstack status              # which parts of the stack are running
-simstack down                # stop what simstack started
-groundstation                # web dashboard at http://127.0.0.1:8000 (API docs at /docs)
-halo_test                    # all tests (no sim, GPU or Triton needed)
-sim_check [--gui|--watch]    # sim only: whole stack, flies it, PASS/FAIL table, tears down
-sitl_vehicle arm|takeoff [m]|land|disarm|status|position|link   # sim only, run by a human
+```powershell
+python run_all.py <folder> <file.cpp>
 ```
 
-`fly`, `simlinks`, `perceive`, `geolocation`, `tracking`, `ui`, `movement` and `./scripts/move` do not
-arm or take off. Arm and take off in QGroundControl, or with `sitl_vehicle` in the sim.
+For example:
 
-## Prerequisites
-
-Docker, WSL2 (Ubuntu), QGroundControl. Code runs inside a dev container
-(ROS 2 Jazzy, PX4 SITL, Gazebo Harmonic); the repo is mounted at `/workspace`.
-
-- Windows / WSL2: [Windows-Setup-Repo-to-Gazebo.md](Windows-Setup-Repo-to-Gazebo.md),
-  and [PX4-SITL-Docker-Troubleshooting.md](PX4-SITL-Docker-Troubleshooting.md) if the sim misbehaves.
-- DGX Spark (ARM64, shared host, required for anything that calls Triton):
-  [docs/spark/README.md](docs/spark/README.md), including QGroundControl over TCP
-  ([section 7](docs/spark/README.md#7-developer-qgroundcontrol-on-your-laptop)).
-
-## Running the simulation
-
-Either bring the whole stack up in one command, or start the parts yourself.
-
-With one command (never arms or flies the vehicle):
-
-```bash
-simstack up --gui            # or: simstack up (headless); simstack down to stop
+```powershell
+python run_all.py Src takeoff_forward_back.cpp
 ```
+The search is recursive, so only the first folder is required.
 
-By hand:
+
+# Perception (vision system)
+
+`Perception/` is a ROS 2 (ament_python) package that finds a person in the
+drone's camera feed with YOLOv8n and estimates how far away they are. That's
+what the demo runs; `perceive` and `track` use it by default.
+
+- The camera feed comes from the `gz_x500_depth` vehicle's OakD-Lite color
+  camera (1920x1080, capped at 15 Hz by the Dockerfile), bridged from Gazebo
+  Harmonic to ROS 2 via `ros_gz_bridge`
+  (`Perception/launch/gz_harmonic_bridge.launch.py`) onto
+  `/camera/front/image_raw` and `/camera/front/camera_info`. The bridge finds
+  the camera's Gazebo topic in whatever world is running, and the spawn
+  scripts likewise target whichever world is running, so nothing here is
+  tied to PX4's `default` world. If a world has more than one camera, pick
+  one with `ros2 launch perception gz_harmonic_bridge.launch.py
+  gz_image_topic:=<gz topic>`; export `WORLD=<name>` to override the spawn
+  scripts' world.
+- `perception/yolo_person_detector.py` runs YOLOv8n on the NVIDIA GPU (CPU if
+  PyTorch can't see one), keeps the most confident person, and publishes:
+  - pixel centroid and box height on `/yolo_person_detector/person/position`
+    (PointStamped: x=u, y=v, z=box height in px)
+  - a distance estimate in meters on `/yolo_person_detector/person/distance`
+    (pinhole model: `person_height_m` × focal length ÷ box height, with
+    `person_height_m` = 1.9m to match the test model)
+  - an annotated debug image (960x540, box + confidence + distance) on
+    `/yolo_person_detector/person/debug_image`, only drawn while something
+    is watching it
+
+  PyTorch, Ultralytics, and the model weights (`/opt/yolo/yolov8n.pt`) are
+  installed by the Dockerfile. Inference takes ~15 ms per frame on the GPU,
+  so it keeps up with the camera; if it falls behind, it skips to the newest
+  frame rather than building a backlog.
+- `Perception/models/standing_person.sdf` is a static standing human (mesh
+  from Gazebo Fuel, downloaded to `~/.gz/fuel` on first spawn — needs
+  internet once). `standing_person_marker.sdf` is the same person with a
+  0.4m red sphere on the chest, for the red sphere detector. Spawn with
+  `spawn_person [x] [y] [yaw]` (default 5 0 0, facing the drone), or
+  `MARKER=1 spawn_person` for the marked one. Spawning it removes
+  `red_sphere`, so the detectors only ever see one target.
+- `/workspace/Perception/scripts/walk_person.py [x] [y] [yaw]` spawns an
+  animated version of the same person (default 5 0 0, facing the drone) and
+  drives him from the small window it opens: W/S walk, A/D turn, Q/E
+  sidestep, Shift sprint, Space dance; any keys at once. It replaces
+  `standing_person`/`red_sphere`. He's a Gazebo actor carrying a small
+  plugin (`Perception/gz_plugins/actor_pose_control`, built automatically on
+  first run) that applies the position and animation the script sends.
+  Gazebo can't remove actors, so re-running the script reuses him from
+  where he stands; restart the sim for a fresh one. Needs `python3-tk` and
+  `python3-protobuf`, and runs on system `/usr/bin/python3`, not a
+  virtualenv.
+- His animations live in `Perception/models/animated_person/`, generated by
+  `Perception/scripts/prepare_actor.py` from Mixamo exports in
+  `/workspace/standing_person_src/anims/` (`walk.dae` required, plus
+  `run.dae`, `dance.dae`, and optionally `idle.dae` for standing still).
+  Per animation: Mixamo (the standing person uploaded there, "In Place"
+  unchecked for walk/run), download FBX "With Skin", then Blender 4.5 LTS:
+  import the FBX, export Collada without rotating or scaling anything.
+  Re-run `prepare_actor.py` after adding or changing any; it scales him to
+  1.9m, turns him to face +X, puts his feet on the ground, trims Blender's
+  frame padding, measures each gait's speed so his feet don't slide, and
+  restores the textures Blender/Mixamo dropped.
+
+To select a target type, set `PERCEIVE_TARGET` for both `perceive` and
+`track`:
+
+- `PERCEIVE_TARGET=person` — unmarked person, `person_detector`
+- `PERCEIVE_TARGET=marked_person` — person with red marker,
+  `red_sphere_detector`
+
+## Running it
 
 1. Open QGroundControl.
-2. Terminal 1: `fly` starts PX4 SITL and Gazebo (`HEADLESS=1 fly` for no window). Leave it running.
-   The workspace model overlay mounts the simulated camera 15 degrees downward.
-3. Terminal 2: `perceive` starts the camera bridge and the YOLO detector (Spark profile only,
-   it needs Triton). Detections appear on `/perception/detection`.
-4. Optional: `spawn_person [x] [y] [yaw]` adds a test target (default 5 m ahead, facing the drone).
-5. Arm and take off in QGroundControl.
-6. Start `simlinks` (GPS bridge), then `geolocation` to filter `/gps/fix`, then `tracking` to combine
-   detections, camera calibration, Geolocation output and PX4 attitude. The `tracking` alias includes
-   the matching `camera_pitch_deg:=-15.0` setting; real-camera launch defaults to 0 degrees.
-7. Optional: `ui` (and `groundstation` for the dashboard) to see the positions in a browser.
+2. In a terminal in the Dev Container, run `fly`. It starts PX4 SITL and
+   Gazebo only; leave it running.
+3. In another terminal, run `perceive`. It spawns the selected test target,
+   starts the Gazebo camera bridge and detector, and opens the debug-image
+   viewer. Leave it running while tracking.
+4. In a third terminal, run `track`. It builds and runs `main`, which starts
+   the geographic Kalman tracker from
+   `Include/Tracking/target_kalman_filter.hpp` and the camera-based centering
+   node from `Include/Tracking/track_and_center.hpp` together. The Kalman
+   tracker publishes MAVLink position/ROI updates; the centering node uses
+   the camera bearing to yaw the drone toward the detected target. Arm and
+   take off the vehicle yourself before centering; `track` does not arm, take
+   off, or land. If `track` is already running, centering starts when PX4
+   reports the vehicle armed. If it is disarmed, centering stops until it is
+   armed again. Press Ctrl+C in the `track` terminal to stop tracking;
+   `fly` and `perceive` remain running until stopped in their own terminals.
 
-Check the output with `ros2 topic echo /perception/detection`.
-Geolocation publishes `/geolocation/position`; Tracking publishes `/tracking/position`.
+The default target is a red sphere. To track an unmarked person or a marked
+person, set the same target selection in the `perceive` and `track` terminals.
+For example, run `PERCEIVE_TARGET=person perceive` and
+`PERCEIVE_TARGET=person track`. Use `PERCEIVE_TARGET=marked_person` for the
+person with the red chest marker.
 
-### Movement
+Tracking is intended for PX4/Gazebo SITL only; do not run it against a real
+vehicle. Arm and take off using QGroundControl or the PX4 SITL controls first.
+QGroundControl and the vehicle must be connected through MAVLink, and the
+tracking nodes use MAVSDK UDP `14540`.
 
-`movement` is the Movement service (see [Movement/README.md](Movement/README.md)). It follows
-`/tracking/position` and needs `simlinks`, `geolocation` and `tracking` running, and a vehicle that is
-armed and airborne. The workspace SITL `movement` alias enables bounded altitude following to keep
-the drone 2 m above the estimated person's head; hardware/direct launches keep the existing altitude
-hold unless explicitly enabled. The separate waypoint test is also available:
+### Docker resources
+
+The Compose files do not set CPU or storage limits. `fly` runs inside the
+already-created Dev Container; it cannot allocate more CPU or disk to Docker.
+If Docker reports zero CPUs or the container exits from resource pressure,
+check Docker Desktop's WSL2 resource allocation and available host/WSL disk
+space before rerunning. Read-only checks include `docker info`,
+`docker system df`, `free -h`, and `df -h`; avoid pruning Docker data unless
+you have confirmed it is safe to remove.
+  internet once). `perceive` spawns it for you; to move it, run
+  `spawn_person [x] [y] [yaw]` (default 5 0 0, facing the drone).
+- `perception/debug_image_viewer.py` is the live viewer `perceive` opens on
+  the debug image. Use it instead of `rqt_image_view`: rqt subscribes
+  best-effort, which drops most of these large frames with this DDS setup
+  (measured ~0.6 Hz vs ~15 Hz with this viewer).
+
+## Running it
+
+1. Open QGroundControl
+2. `fly` — launches PX4 SITL and Gazebo.
+3. In a new terminal, `perceive` — spawns the person, starts the camera
+   bridge and the YOLO detector, and opens the viewer window with the
+   bounding box. Close the window (or press q / Esc) to stop all of it.
+4. In a new terminal, `track` — runs the Kalman filter on the YOLO
+   detections and repeatedly sends the filtered target location to
+   QGroundControl as `MAV_CMD_DO_SET_ROI_LOCATION`, keeping the ROI command
+   updated while the person is visible. The same terminal displays the drone
+   and filtered target coordinates once per second.
+
+The vehicle must be connected on MAVSDK UDP `14540`. QGroundControl does not
+persistently draw arbitrary map pins for ROI commands, so use the `track`
+terminal readout for the live target latitude, longitude, altitude, and
+distance.
+
+If the view looks laggy, the `perceive` terminal says which stage is slow.
+The detector logs a line every 5 s (`camera in … Hz, processed … Hz, dropped
+… stale | inference avg … ms`) and the viewer logs `received … Hz, displayed
+… Hz`; all of them should be close to 15 Hz. The first detection after
+startup takes a few seconds while CUDA warms up.
+
+### Other detectors (not used for the demo)
+
+Earlier detectors are still in the package, selected by setting
+`PERCEIVE_TARGET` in **both** the `perceive` and `track` terminals:
+
+- `PERCEIVE_TARGET=person` — same person, OpenCV HOG (`person_detector.py`);
+  less robust to distance, pose, and angle than YOLO
+- `PERCEIVE_TARGET=marked_person` — person with a 0.4m red sphere on the
+  chest, tracked by color (`red_sphere_detector.py`)
+- `PERCEIVE_TARGET=sphere` — red test sphere on its own
+  (`red_sphere_detector.py`)
+
+## Running on the NVIDIA DGX Spark (ARM64)
+
+The base image and this repo's `Dockerfile` are multi-arch (amd64 + arm64),
+so the same `docker compose build` produces a native arm64 image on the
+Spark — no `--platform` flag needed, and the MAVSDK install step picks the
+matching arm64 release asset automatically.
+
+The only thing that differs on the Spark is GPU/display forwarding, which
+`docker-compose.spark.yml` handles: real GPU passthrough via the NVIDIA
+Container Toolkit (Compose's device-reservation equivalent of
+`docker run --gpus`) plus plain X11, instead of the Windows/WSL2-only
+WSLg/D3D12 setup in `docker-compose.wsl.yml`.
+
+One-time setup on the Spark:
+
+1. Install the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
+   and configure it for Docker: `sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker`.
+   Confirm it's picked up with `docker info | grep -i nvidia` (should list
+   `nvidia` under Runtimes).
+2. Allow Docker to connect to the local X server: `xhost +local:docker`.
+
+Then, from this folder on the Spark:
 
 ```bash
-./scripts/move <north_m> <east_m>   # short waypoint test, each offset <= 2 m, vehicle must be airborne
+docker compose -f docker-compose.yml -f docker-compose.spark.yml build
+docker compose -f docker-compose.yml -f docker-compose.spark.yml run --rm px4-sitl
 ```
 
-`move` holds altitude, never arms, takes off or lands, and returns PX4 to Hold when it finishes,
-times out or is interrupted.
-
-## Building and testing
-
-```bash
-# ROS 2 packages (workspace is /opt/ros2_ws; never run colcon in /workspace)
-source /opt/ros/jazzy/setup.bash
-source /opt/px4_ros2/install/setup.bash
-cd /opt/ros2_ws && colcon build \
-  --packages-select perception_msgs perception geolocation_msgs geolocation \
-  tracking_msgs tracking movement ui --symlink-install
-source /opt/ros2_ws/install/setup.bash
-
-# All tests (no sim, GPU or Triton needed)
-halo_test
-
-# Per service
-cd /opt/ros2_ws && colcon test --packages-select geolocation_msgs geolocation tracking_msgs tracking movement
-colcon test-result --verbose
-cd /workspace/Perception && python3 -m pytest test/ -v
-
-# C++ waypoint test in Src/ (plain CMake, not colcon)
-cmake -S /workspace -B /workspace/build
-cmake --build /workspace/build --target move
-```
-
-CI runs each service's tests on push: `.github/workflows/`.
-
-## Repo layout
-
-| Path | What it is |
-| --- | --- |
-| `Perception/`, `perception_msgs/` | Perception service and its message package |
-| `Geolocation/`, `geolocation_msgs/` | Drone GPS filtering service and output interface |
-| `Tracking/`, `tracking_msgs/` | Person-position service and output interface |
-| `Movement/` | Movement service (C++) |
-| `UI/` | UI bridge node (ROS to HTTP) |
-| `GroundstationAPI/` | Web API and dashboard (FastAPI) |
-| `Src/` | C++ waypoint test (`move.cpp`) |
-| `scripts/` | `fly`, `sim_stack`, `sim_links`, `sim_check`, `sitl_vehicle`, `halo_test`, `move`, `spark/verify.sh` |
-| `infra/triton/` | Shared Triton Inference Server config and engine build script |
-| `Worlds/huntsville/` | Custom Gazebo world (downtown Huntsville) |
-| `.devcontainer/`, `Dockerfile`, `docker-compose*.yml` | Dev container profiles (WSL2 and Spark) |
-| `docs/spark/` | DGX Spark setup guide |
-| `.github/workflows/` | CI, one workflow per service |
-
-## Docker resources
-
-The Compose files set no CPU or storage limits. If Docker reports zero CPUs or the container exits
-from resource pressure, check Docker Desktop's WSL2 allocation and free disk space. Read-only checks:
-`docker info`, `docker system df`, `free -h`, `df -h`. Avoid pruning Docker data unless you have
-confirmed it is safe.
+From there, the workflow is the same as the "Running it" section above.
