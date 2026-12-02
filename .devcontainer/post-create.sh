@@ -43,6 +43,10 @@ grep -q "ros2_ws/install/setup.bash" /etc/bash.bashrc || \
 # setup so gz-tools can still find those verbs.
 grep -q "GZ_CONFIG_PATH" /etc/bash.bashrc || \
     echo 'export GZ_CONFIG_PATH="${GZ_CONFIG_PATH}:/usr/share/gz"' >> /etc/bash.bashrc
+# Make repository models (including Worlds/my_map) resolvable by `model://`
+# URIs in every interactive shell. Keep existing Gazebo resource paths.
+grep -qF '/workspace/Worlds' /etc/bash.bashrc || \
+    echo 'case ":${GZ_SIM_RESOURCE_PATH:-}:" in *:/workspace/Worlds:*) ;; *) export GZ_SIM_RESOURCE_PATH="/workspace/Worlds${GZ_SIM_RESOURCE_PATH:+:$GZ_SIM_RESOURCE_PATH}" ;; esac' >> /etc/bash.bashrc
 grep -q "alias spawn_sphere=" /etc/bash.bashrc || \
     echo "alias spawn_sphere='/workspace/Perception/scripts/spawn_sphere.sh'" >> /etc/bash.bashrc
 grep -q "alias spawn_person=" /etc/bash.bashrc || \
