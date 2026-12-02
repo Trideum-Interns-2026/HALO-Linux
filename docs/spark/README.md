@@ -14,7 +14,7 @@ VS Code ──Remote-SSH (ssh)───►  ~/devs/<you>/halo-linux  (your clone
    │                                   ▼
    │  port-forward 8080, 5760  halo-<you>-px4-sitl-1   ──┐
 browser ◄── Selkies (NVENC) ──  Xvfb + Gazebo (VirtualGL)│  bridge: halo-inference
-QGC ◄───── MAVLink/TCP ───────  socat ◄─UDP─ PX4 SITL    │
+QGC ◄───── MAVLink/TCP ───────  bridge ◄─UDP─ PX4 SITL   │
                                 yolo_person_detector ────┼──► triton  (one TensorRT
                                                          │   engine, dynamic batching)
                                 halo-<other>-px4-sitl-1 ─┘
@@ -149,15 +149,23 @@ stops with *"HALO_DEV is not set"*, see section 4.
 - **Gazebo / the desktop**: VS Code's *Ports* tab shows **Selkies desktop**
   (8080) — click the globe. Log in with user = your `HALO_DEV`, password =
   `SELKIES_BASIC_AUTH_PASSWORD` from your `.env` (auto-generated on first
-  open). Page and video both ride that one forwarded port (Selkies 2.x
-  streams over a WebSocket), so there is nothing else to forward.
+  open). The desktop stream uses the fixed 1920x1080 Xvfb display; client
+  resizing is disabled because Xvfb cannot add larger display modes, and
+  scaling is fixed at 96 DPI so high-DPI browser settings do not enlarge and
+  clip Gazebo's controls. Page and video both ride that one forwarded port
+  (Selkies 2.x streams over a WebSocket). The groundstation dashboard is on **8000**
+  (`http://127.0.0.1:8000`, forwarded the same way); 8080 and 8000 are the
+  only web ports to forward.
 - **QGroundControl runs on your laptop**, with your own gamepad — over a
   TCP link, not the usual UDP one. Setup in section 7.
 - **`desktop`** re-runs the whole bring-up (Xvfb, Selkies, MAVLink bridge)
   in place if something died; it's idempotent.
-- **`fly`, `perceive`, `track`, `spawn_person`** work as before. `fly` and
-  `perceive` are wrapped in `vglrun -d egl` so Gazebo's OpenGL hits the
-  NVIDIA GPU rather than Xvfb's software renderer. If you launch `gz sim`
+- **Sim and services**: `fly` (PX4 SITL + Gazebo), `simlinks`, `perceive`,
+  `spawn_person`, `geolocation`, `tracking`, `movement`, `ui`,
+  `groundstation` (dashboard at http://127.0.0.1:8000), `sim_check`,
+  `sitl_vehicle`, `simstack up [--gui]|status|down`, `halo_test`.
+  `fly` and `perceive` are wrapped in `vglrun -d egl` so Gazebo's OpenGL hits
+  the NVIDIA GPU rather than Xvfb's software renderer. If you launch `gz sim`
   by hand, prefix it with `vglrun -d egl`.
 - **YOLO** goes to the shared Triton automatically (`HALO_TRITON_URL` is set
   in the container). To run the old in-process model instead, e.g. to
@@ -180,7 +188,7 @@ leaves your container, and the SSH tunnel VS Code uses carries TCP only,
 so QGC's default UDP-14550 autoconnect finds nothing. Your container
 therefore bridges PX4's ground-station stream to a **TCP** stream on
 **5760**, and VS Code forwards that port through your tunnel next to the
-Selkies one. Every developer uses the same `localhost:5760` on their own
+Selkies one. Every developer uses the same `127.0.0.1:5760` on their own
 laptop — each container has its own bridge and each tunnel is private, so
 nothing is published on the Spark and nothing collides.
 
@@ -196,7 +204,7 @@ nothing is published on the Spark and nothing collides.
    |---|---|
    | Name | `Spark` |
    | Type | **TCP** |
-   | Server Address | `localhost` |
+   | Server Address | `127.0.0.1` (not `localhost`, which can resolve to IPv6 and miss VS Code's forward) |
    | Port | `5760` |
    | Automatically Connect on Start | ✔ |
 
@@ -209,23 +217,30 @@ nothing is published on the Spark and nothing collides.
 1. Connect VS Code to the Spark and reopen your clone in the Spark dev
    container (section 5). The container's start script brings the MAVLink
    bridge up by itself.
-2. Check the *Ports* tab: you should see **Selkies desktop** (8080) and
-   **MAVLink → QGroundControl (laptop)** (5760). The second one must be
-   there for QGC to connect.
+2. Check the *Ports* tab: you should see **Selkies desktop** (8080),
+   **groundstation dashboard** (8000) and **MAVLink → QGroundControl
+   (laptop)** (5760). The last one must be there for QGC to connect.
 3. Open QGC. With auto-connect ticked it attaches to the link straight
    away, and says *Disconnected* until the sim is running — that's normal.
 4. In a container terminal run `fly`. Once PX4 is up the vehicle appears
-   in QGC; `perceive` and `track` follow as before.
+   in QGC. Start `perceive`, `geolocation`, `tracking` or `movement` in
+   further terminals as needed.
 
 ### If it doesn't connect
 
 - The link type must be **TCP**. A UDP link can't see the vehicle here.
 - 5760 missing from the *Ports* tab → `desktop` in a container terminal
   restarts the bridge, or add the forward by hand (*Ports → Forward a Port*).
-- Vehicle never appears → is `fly` running? Inside the container:
-  `cat /tmp/desktop/mavlink-bridge.log`.
-- Only one QGC can be attached to a container at a time. A teammate needs
-  their own container (own clone + `HALO_DEV`), not a second link to yours.
+- Server address must be `127.0.0.1`. If you typed `localhost`, edit the
+  link: on Windows it can resolve to IPv6 and miss the forward.
+- The *Ports* tab may show 5760 mapped to a different local port if 5760
+  was taken on your laptop. Use the local port it shows.
+- The bridge logs each connection: inside the container,
+  `cat /tmp/desktop/mavlink-bridge.log`. No "client connected" line when
+  QGC tries means the forward isn't reaching the container; "connected"
+  but no vehicle means PX4 isn't running (`fly`).
+- Several QGCs can attach to one container at once (they all see the same
+  vehicle). Teammates still want their own container for their own sim.
 
 ## Troubleshooting
 
@@ -234,8 +249,7 @@ nothing is published on the Spark and nothing collides.
 | `nvidia.com/gpu` device not found | `docker info \| grep -i cdi`, section 1 |
 | Selkies page spins forever / never loads | Nothing is listening on 8080 in *your* container. `desktop` in a container terminal (or `docker exec halo-<you>-px4-sitl-1 bash /usr/local/bin/start-desktop.sh` from the host). A forward made from a plain Remote-SSH window hits the Spark host, where nothing is published — it must be the window attached to the container |
 | Selkies page loads but stays black / "connecting" | `cat /tmp/desktop/selkies.log` — first line should say `encodes H264 ... on nvenc`; if not, `NVIDIA_DRIVER_CAPABILITIES`/CDI (section 1) |
-| QGroundControl says *Disconnected* / no vehicle | Section 7: link must be **TCP** `localhost:5760`, 5760 in the *Ports* tab, `fly` running; `cat /tmp/desktop/mavlink-bridge.log` in the container; `desktop` restarts the bridge |
-| QGC connects but a second person's QGC can't | Each container serves one QGC at a time; they need their own container (own clone + `HALO_DEV`), not yours |
+| QGroundControl says *Disconnected* / no vehicle | Section 7: link must be **TCP** `127.0.0.1:5760`, 5760 in the *Ports* tab, `fly` running; `cat /tmp/desktop/mavlink-bridge.log` in the container; `desktop` restarts the bridge |
 | Gazebo slow, `glxinfo -B` says llvmpipe | Run under `vglrun -d egl`; `vglrun -d egl glxinfo -B` should say NVIDIA |
 | Detector logs `skipped N (inference unavailable)` | `docker compose -f infra/triton/docker-compose.yml ps`; is the dev container on `halo-inference`? |
 | Someone else's drone in your sim | Your `.env` has the same `HALO_DEV` as theirs |
