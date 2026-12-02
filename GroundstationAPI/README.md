@@ -12,9 +12,9 @@ python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
 uvicorn main:app --reload
-
-fastapi dev
 ```
+
+In the dev container, `groundstation` runs this app on 127.0.0.1:8000 (same as `uvicorn main:app`).
 
 Open <http://127.0.0.1:8000> for the dashboard or
 <http://127.0.0.1:8000/docs> for interactive API documentation. Use
@@ -25,11 +25,11 @@ The app binds to localhost by default and keeps data only in memory; restarting
 it clears the latest sample. Do not expose this unauthenticated test service to
 the public internet or connect it to a real vehicle.
 
-The tracker posts to `http://127.0.0.1:8000/api/telemetry` by default. Override
-the URL with the tracker parameter
-`-p groundstation_api_url:=http://HOST:8000/api/telemetry` when the API is
-reachable at a different address. If the tracker and API run in separate
-containers, use an address reachable from the tracker container rather than
+The ROS bridge node in [`UI/`](../UI/README.md) posts to
+`http://127.0.0.1:8000/api/telemetry` by default. Override the URL with the
+launch argument `api_url:=http://HOST:8000/api/telemetry` when the API is
+reachable at a different address. If the bridge and API run in separate
+containers, use an address reachable from the bridge's container rather than
 `127.0.0.1`.
 
 ## API
@@ -39,10 +39,10 @@ containers, use an address reachable from the tracker container rather than
 - `GET /api/telemetry/latest` — returns the latest sample or `null` if none has
   been received.
 
-  Vehicle latitude, longitude, altitude, and heading are sent by the tracker.
-  Tracked-target latitude, longitude, altitude, and distance are included when
-  available. Ground speed, battery percentage, and flight mode remain optional
-  because the tracker does not currently publish those values.
+  Vehicle latitude, longitude and altitude (from Geolocation) are required.
+  The tracked person's latitude, longitude and altitude (from Tracking) are
+  included when available. Heading, ground speed, battery percentage, flight
+  mode and target distance are optional because no service publishes them yet.
 
 Example:
 

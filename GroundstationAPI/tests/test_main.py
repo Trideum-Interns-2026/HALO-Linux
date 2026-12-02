@@ -71,3 +71,13 @@ def test_invalid_telemetry_is_rejected() -> None:
     )
 
     assert response.status_code == 422
+
+
+def test_heading_is_optional() -> None:
+    response = client.post(
+        "/api/telemetry",
+        json={"latitude": 34.7304, "longitude": -86.5861, "altitude_m": 25},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["heading_deg"] is None

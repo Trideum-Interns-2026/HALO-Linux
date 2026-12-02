@@ -15,7 +15,7 @@ class Telemetry(BaseModel):
     latitude: float = Field(ge=-90, le=90)
     longitude: float = Field(ge=-180, le=180)
     altitude_m: float
-    heading_deg: float = Field(ge=0, lt=360)
+    heading_deg: float | None = Field(default=None, ge=0, lt=360)
     ground_speed_mps: float | None = Field(default=None, ge=0)
     battery_percent: float | None = Field(default=None, ge=0, le=100)
     flight_mode: str | None = Field(default=None, min_length=1, max_length=40)
