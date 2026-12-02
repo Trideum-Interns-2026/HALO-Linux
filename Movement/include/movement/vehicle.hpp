@@ -17,6 +17,8 @@ struct VehicleState {
     bool in_air{false};
     // Heading in degrees from true north, clockwise, in [0, 360). nullopt = unknown.
     std::optional<double> heading_deg;
+    std::optional<double> roll_deg;
+    std::optional<double> pitch_deg;
 };
 
 class VehicleInterface {

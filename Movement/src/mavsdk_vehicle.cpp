@@ -95,6 +95,10 @@ std::optional<VehicleState> MavsdkVehicle::state() {
         }
         s.heading_deg = heading;
     }
+    if (std::isfinite(attitude.roll_deg) && std::isfinite(attitude.pitch_deg)) {
+        s.roll_deg = static_cast<double>(attitude.roll_deg);
+        s.pitch_deg = static_cast<double>(attitude.pitch_deg);
+    }
     return s;
 }
 

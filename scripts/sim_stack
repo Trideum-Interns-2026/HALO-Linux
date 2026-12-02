@@ -84,7 +84,7 @@ cmd_up() {
     sleep 5
     start perception ros2 launch perception perception.launch.py overlay:=true
     start geolocation ros2 launch geolocation geolocation.launch.py
-    start tracking ros2 launch tracking tracking.launch.py use_sim_time:=true
+    start tracking ros2 launch tracking tracking.launch.py use_sim_time:=true camera_pitch_deg:=-15.0
     start ui ros2 launch ui ui.launch.py use_sim_time:=true
     sleep 15
     "$REPO/Perception/scripts/spawn_person.sh" 5 0 0 > "$STATE_DIR/spawn_person.log" 2>&1 \

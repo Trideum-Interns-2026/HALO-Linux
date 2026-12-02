@@ -7,6 +7,32 @@ if [[ -f /opt/ros2_ws/install/setup.bash ]]; then
 fi
 set -u
 
+REPO="$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")"
+PX4_GAZEBO_DIR="/opt/px4-gazebo"
+PX4_GZ_MODELS="${REPO}/Simulation/models:${PX4_GAZEBO_DIR}/share/gz/models"
+PX4_GZ_WORLDS="${PX4_GAZEBO_DIR}/share/gz/worlds"
+PX4_GZ_PLUGINS="${PX4_GAZEBO_DIR}/lib/gz/plugins"
+export PX4_GZ_MODELS PX4_GZ_WORLDS PX4_GZ_PLUGINS
+export PX4_GZ_SERVER_CONFIG="${PX4_GAZEBO_DIR}/share/gz/server.config"
+export GZ_SIM_RESOURCE_PATH="${PX4_GZ_MODELS}:${PX4_GZ_WORLDS}"\
+"${GZ_SIM_RESOURCE_PATH:+:${GZ_SIM_RESOURCE_PATH}}"
+export GZ_SIM_SYSTEM_PLUGIN_PATH="${PX4_GZ_PLUGINS}"\
+"${GZ_SIM_SYSTEM_PLUGIN_PATH:+:${GZ_SIM_SYSTEM_PLUGIN_PATH}}"
+export GZ_SIM_SERVER_CONFIG_PATH="$PX4_GZ_SERVER_CONFIG"
+
+GZ_PHYSICS_ENGINE_DIR=$(find /usr/lib -maxdepth 3 -type d -name "engine-plugins" \
+    -path "*/gz-physics-7/*" 2>/dev/null | head -1)
+if [[ -n "$GZ_PHYSICS_ENGINE_DIR" && -d "$GZ_PHYSICS_ENGINE_DIR" ]]; then
+    UNVERSIONED="$GZ_PHYSICS_ENGINE_DIR/libgz-physics-dartsim-plugin.so"
+    if [[ ! -e "$UNVERSIONED" ]]; then
+        VERSIONED=$(ls "$GZ_PHYSICS_ENGINE_DIR"/libgz-physics*-dartsim-plugin.so.* \
+            2>/dev/null | head -1)
+        if [[ -n "$VERSIONED" ]]; then
+            ln -sf "$(basename "$VERSIONED")" "$UNVERSIONED" 2>/dev/null || true
+        fi
+    fi
+fi
+
 if ! command -v setsid >/dev/null 2>&1; then
     echo "setsid is required to manage the simulator process." >&2
     exit 1
@@ -28,7 +54,7 @@ trap 'exit 143' TERM
 
 echo "Starting PX4 SITL + Gazebo with model ${PX4_SIM_MODEL:-gz_x500_depth}..."
 PX4_SIM_MODEL="${PX4_SIM_MODEL:-gz_x500_depth}" \
-    setsid /usr/local/bin/ros2-entrypoint.sh px4-gazebo "$@" &
+    setsid /usr/local/bin/ros2-entrypoint.sh "${PX4_GAZEBO_DIR}/bin/px4" "$@" &
 sim_pid=$!
 
 echo "Waiting for Gazebo to become ready..."
