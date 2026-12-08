@@ -22,6 +22,8 @@ ln -sfn /workspace/UI /opt/ros2_ws/src/UI
 
 ln -sfn /workspace/Tracking/scripts/tracking /usr/local/bin/tracking
 ln -sfn /workspace/Geolocation/scripts/geolocation /usr/local/bin/geolocation
+ln -sfn /workspace/scripts/sim_stack /usr/local/bin/simstack
+ln -sfn /workspace/scripts/groundstation /usr/local/bin/groundstation
 
 # The bind-mounted repo is owned by the host user (uid 1000) but the container
 # runs as root, so git refuses it as "dubious ownership" without this.

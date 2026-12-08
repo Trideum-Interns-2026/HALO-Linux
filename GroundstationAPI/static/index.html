@@ -31,14 +31,6 @@
       .panel { padding: 22px; }
       .panel h2 { margin: 0 0 8px; font-size: 17px; }
       .hint { margin: 0 0 18px; color: #9aabba; font-size: 13px; line-height: 1.5; }
-      form { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px; }
-      label { display: grid; gap: 7px; color: #b7c4d0; font-size: 13px; }
-      input { width: 100%; border: 1px solid #3a4c5b; border-radius: 6px; background: #101923; color: #e7edf4; padding: 10px; font: inherit; }
-      input:focus { outline: 2px solid #4aa7e8; outline-offset: 1px; }
-      button { grid-column: 1 / -1; justify-self: start; border: 0; border-radius: 6px; background: #248bd0; color: white; padding: 10px 16px; font: inherit; font-weight: 600; cursor: pointer; }
-      button:hover { background: #37a0e8; }
-      #message { min-height: 20px; margin: 14px 0 0; color: #9aabba; font-size: 13px; }
-      #message.error { color: #ff9e91; }
       footer { margin-top: 24px; color: #91a2b3; font-size: 13px; }
       footer a { color: #7fc4f5; }
     </style>
@@ -46,7 +38,7 @@
   <body>
     <header>
       <h1>Mini Ground Station</h1>
-      <p>Telemetry dashboard · local test setup</p>
+      <p>Telemetry dashboard · live ROS data</p>
     </header>
     <main>
       <div class="status"><span class="dot" id="status-dot"></span><span id="connection-status">Connecting to API…</span></div>
@@ -66,21 +58,12 @@
       </section>
 
       <section class="panel">
-        <h2>Send test telemetry</h2>
-        <p class="hint">Submit a sample position and status to check the API. This demo only stores and displays telemetry; it does not control a vehicle.</p>
-        <form id="telemetry-form">
-          <label>Latitude<input name="latitude" type="number" min="-90" max="90" step="any" value="34.7304" required></label>
-          <label>Longitude<input name="longitude" type="number" min="-180" max="180" step="any" value="-86.5861" required></label>
-          <label>Altitude (m)<input name="altitude_m" type="number" step="any" value="25" required></label>
-          <label>Heading (°)<input name="heading_deg" type="number" min="0" max="359.999" step="any" value="90" required></label>
-          <label>Ground speed (m/s)<input name="ground_speed_mps" type="number" min="0" step="any" value="3.5" required></label>
-          <label>Battery (%)<input name="battery_percent" type="number" min="0" max="100" step="any" value="85" required></label>
-          <label>Flight mode<input name="flight_mode" type="text" maxlength="40" value="HOLD" required></label>
-          <button type="submit">Send sample</button>
-        </form>
-        <p id="message" role="status" aria-live="polite"></p>
+        <h2>Live data source</h2>
+        <p class="hint">Vehicle and tracked-person positions arrive from the ROS Geolocation and
+          Tracking services through the UI bridge. Start those services and the bridge to see live
+          values. This page is read-only and does not create telemetry or control a vehicle.</p>
       </section>
-      <footer>API: <a href="/docs">interactive API docs</a> · Updates every 2 seconds</footer>
+      <footer>API: <a href="/docs">interactive API docs</a> · Read-only · Updates every 2 seconds</footer>
     </main>
     <script>
       const fields = {
@@ -96,9 +79,16 @@
         target_altitude_m: "target-altitude",
         target_distance_m: "target-distance",
       };
-      const message = document.getElementById("message");
       const dot = document.getElementById("status-dot");
       const connectionStatus = document.getElementById("connection-status");
+      const staleAfterMs = 5000;
+
+      function clearTelemetry() {
+        for (const elementId of Object.values(fields)) {
+          document.getElementById(elementId).textContent = "—";
+        }
+        document.getElementById("received-at").textContent = "Waiting for data";
+      }
 
       function showTelemetry(data) {
         for (const [key, elementId] of Object.entries(fields)) {
@@ -108,49 +98,29 @@
         }
         document.getElementById("received-at").textContent =
           new Date(data.received_at).toLocaleTimeString();
+        const ageMs = Date.now() - Date.parse(data.received_at);
+        const fresh = Number.isFinite(ageMs) && ageMs >= 0 && ageMs <= staleAfterMs;
+        dot.classList.toggle("online", fresh);
+        connectionStatus.textContent = fresh ? "Live telemetry" : "Telemetry stale";
       }
 
       async function refreshTelemetry() {
         try {
-          const response = await fetch("/api/telemetry/latest");
+          const response = await fetch("/api/telemetry/latest", { cache: "no-store" });
           if (!response.ok) throw new Error(`API returned ${response.status}`);
           const data = await response.json();
-          dot.classList.add("online");
-          connectionStatus.textContent = "API connected";
-          if (data) showTelemetry(data);
+          if (data) {
+            showTelemetry(data);
+          } else {
+            clearTelemetry();
+            dot.classList.remove("online");
+            connectionStatus.textContent = "API connected · waiting for live telemetry";
+          }
         } catch (error) {
           dot.classList.remove("online");
-          connectionStatus.textContent = "API unavailable";
-          message.textContent = error.message;
-          message.classList.add("error");
+          connectionStatus.textContent = `API unavailable: ${error.message}`;
         }
       }
-
-      document.getElementById("telemetry-form").addEventListener("submit", async (event) => {
-        event.preventDefault();
-        const form = new FormData(event.currentTarget);
-        const payload = Object.fromEntries(form.entries());
-        for (const key of Object.keys(payload)) {
-          if (key !== "flight_mode") payload[key] = Number(payload[key]);
-        }
-
-        message.textContent = "Sending…";
-        message.classList.remove("error");
-        try {
-          const response = await fetch("/api/telemetry", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload),
-          });
-          const data = await response.json();
-          if (!response.ok) throw new Error(data.detail?.[0]?.msg ?? `API returned ${response.status}`);
-          showTelemetry(data);
-          message.textContent = "Sample received.";
-        } catch (error) {
-          message.textContent = `Could not send telemetry: ${error.message}`;
-          message.classList.add("error");
-        }
-      });
 
       refreshTelemetry();
       setInterval(refreshTelemetry, 2000);

@@ -12,6 +12,9 @@ def test_dashboard_and_health_are_available() -> None:
 
     assert dashboard.status_code == 200
     assert "Mini Ground Station" in dashboard.text
+    assert "Send test telemetry" not in dashboard.text
+    assert 'fetch("/api/telemetry/latest"' in dashboard.text
+    assert 'method: "POST"' not in dashboard.text
     assert health.json() == {"status": "ok"}
 
 

@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_PATH="$(readlink -f -- "${BASH_SOURCE[0]}")"
+REPO_ROOT="$(dirname "$(dirname "$SCRIPT_PATH")")"
+API_DIR="$REPO_ROOT/GroundstationAPI"
+PYTHON="$API_DIR/.venv/bin/python"
+
+if [[ ! -x "$PYTHON" ]]; then
+    echo "Groundstation virtual environment not found: $PYTHON" >&2
+    echo "Create it with:" >&2
+    echo "  cd $API_DIR && python3 -m venv .venv" >&2
+    echo "  .venv/bin/python -m pip install -r requirements.txt" >&2
+    exit 1
+fi
+
+cd "$API_DIR"
+exec "$PYTHON" -m uvicorn main:app --reload --host 127.0.0.1 --port 8000 "$@"
