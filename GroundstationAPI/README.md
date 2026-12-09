@@ -53,11 +53,16 @@ containers, use an address reachable from the bridge's container rather than
 - `POST /api/telemetry` — validates and stores the latest telemetry sample.
 - `GET /api/telemetry/latest` — returns the latest sample or `null` if none has
   been received.
+- `POST /api/camera/frame` — receives an annotated JPEG frame.
+- `GET /api/camera/status` — reports whether a camera frame has been received.
+- `GET /api/camera/mjpeg` — streams the latest JPEG frames as MJPEG.
 
-  The bridge supplies vehicle latitude, longitude and altitude from Geolocation.
-  Tracked-person coordinates from Tracking are included when available. Heading,
-  ground speed, battery percentage, flight mode and target distance are not
-  published by the current services and remain blank on the dashboard.
+  The bridge supplies vehicle latitude, longitude and altitude from Geolocation,
+  tracked-person coordinates from Tracking when available, battery percentage
+  and estimated minutes remaining from PX4, and flight time from PX4 takeoff
+  timestamps. The bridge calculates target distance from the reported positions.
+  Last telemetry time is displayed by the dashboard; no flight-mode or health
+  panel is shown.
 
 The `POST /api/telemetry` endpoint is for the ROS bridge; the website only reads
 `GET /api/telemetry/latest`.

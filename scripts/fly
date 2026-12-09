@@ -9,12 +9,12 @@ set -u
 
 REPO="$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")"
 PX4_GAZEBO_DIR="/opt/px4-gazebo"
-PX4_GZ_MODELS="${REPO}/Simulation/models:${PX4_GAZEBO_DIR}/share/gz/models"
+PX4_GZ_MODELS="${REPO}/Simulation/models"
 PX4_GZ_WORLDS="${PX4_GAZEBO_DIR}/share/gz/worlds"
 PX4_GZ_PLUGINS="${PX4_GAZEBO_DIR}/lib/gz/plugins"
 export PX4_GZ_MODELS PX4_GZ_WORLDS PX4_GZ_PLUGINS
 export PX4_GZ_SERVER_CONFIG="${PX4_GAZEBO_DIR}/share/gz/server.config"
-export GZ_SIM_RESOURCE_PATH="${PX4_GZ_MODELS}:${PX4_GZ_WORLDS}"\
+export GZ_SIM_RESOURCE_PATH="${PX4_GZ_MODELS}:${PX4_GAZEBO_DIR}/share/gz/models:${PX4_GZ_WORLDS}"\
 "${GZ_SIM_RESOURCE_PATH:+:${GZ_SIM_RESOURCE_PATH}}"
 export GZ_SIM_SYSTEM_PLUGIN_PATH="${PX4_GZ_PLUGINS}"\
 "${GZ_SIM_SYSTEM_PLUGIN_PATH:+:${GZ_SIM_SYSTEM_PLUGIN_PATH}}"

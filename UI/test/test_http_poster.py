@@ -14,7 +14,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
-        Handler.received.append((self.path, self.headers["Content-Type"], json.loads(body)))
+        if self.headers["Content-Type"] == "application/json":
+            received_body = json.loads(body)
+        else:
+            received_body = body
+        Handler.received.append((self.path, self.headers["Content-Type"], received_body))
         self.send_response(Handler.status)
         self.end_headers()
         self.wfile.write(b"{}")
@@ -41,6 +45,15 @@ def test_posts_json(server):
     assert path == "/api/telemetry"
     assert content_type == "application/json"
     assert body == {"latitude": 1.5, "longitude": -2.5, "altitude_m": 3.0}
+
+
+def test_posts_binary_jpeg(server):
+    poster = HttpPoster(server, 2.0)
+    poster.post_bytes(b"\xff\xd8\xff\xd9", "image/jpeg")
+    path, content_type, body = Handler.received[0]
+    assert path == "/api/telemetry"
+    assert content_type == "image/jpeg"
+    assert body == b"\xff\xd8\xff\xd9"
 
 
 def test_http_error_raises_oserror_with_status(server):

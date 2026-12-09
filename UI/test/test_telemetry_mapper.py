@@ -2,7 +2,13 @@ import math
 
 import pytest
 
-from ui.telemetry_mapper import build_telemetry, encode_payload, is_fresh, is_valid_position
+from ui.telemetry_mapper import (
+    build_telemetry,
+    encode_payload,
+    is_fresh,
+    is_valid_position,
+    position_distance_m,
+)
 
 DRONE = (34.73, -86.58, 120.0)
 PERSON = (34.7301, -86.5801, 118.5)
@@ -32,14 +38,33 @@ def test_is_fresh(stamp, now, expected):
 
 
 def test_drone_and_person():
-    assert build_telemetry(DRONE, PERSON) == {
+    payload = build_telemetry(DRONE, PERSON)
+    assert payload is not None
+    assert {
+        key: value for key, value in payload.items() if key != "target_distance_m"
+    } == {
         "latitude": 34.73, "longitude": -86.58, "altitude_m": 120.0,
         "target_latitude": 34.7301, "target_longitude": -86.5801, "target_altitude_m": 118.5}
+    assert payload["target_distance_m"] == pytest.approx(14.5, abs=0.2)
 
 
 def test_drone_only_leaves_target_out():
     payload = build_telemetry(DRONE, None)
     assert payload == {"latitude": 34.73, "longitude": -86.58, "altitude_m": 120.0}
+
+
+def test_battery_and_flight_time_are_included_without_extra_health_fields():
+    battery = {"battery_percent": 80.0}
+    assert build_telemetry(DRONE, None, battery, 125.0) == {
+        "latitude": 34.73, "longitude": -86.58, "altitude_m": 120.0,
+        "battery_percent": 80.0, "flight_time_s": 125.0}
+
+
+def test_distance_includes_altitude_and_horizontal_separation():
+    assert position_distance_m(
+        (34.0, -86.0, 100.0), (34.0, -86.0, 125.0)) == pytest.approx(25.0)
+    assert position_distance_m((0.0, 0.0, 0.0), (0.0, 1.0, 0.0)) == pytest.approx(
+        111_318.08, abs=0.02)
 
 
 def test_nothing_without_a_drone():
