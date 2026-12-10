@@ -1,8 +1,7 @@
 # Mini Ground Station API
 
-A FastAPI dashboard that receives vehicle and tracked-target telemetry over
-HTTP, keeps the latest sample in memory, and displays it on the dashboard. It
-does not send flight commands.
+A read-only FastAPI dashboard that displays vehicle and tracked-person positions received from the
+ROS UI bridge over HTTP. The website does not generate sample telemetry or send flight commands.
 
 ## Run locally
 
@@ -21,11 +20,27 @@ Open <http://127.0.0.1:8000> for the dashboard or
 `python -m pip install -r requirements-dev.txt` to install the test tools, then
 run `python -m pytest` from this folder.
 
-The app binds to localhost by default and keeps data only in memory; restarting
-it clears the latest sample. Do not expose this unauthenticated test service to
-the public internet or connect it to a real vehicle.
+## Show live data in simulation
 
-The ROS bridge node in [`UI/`](../UI/README.md) posts to
+Run the API and the live ROS stack in separate terminals inside the dev container:
+
+```bash
+groundstation
+simstack up
+```
+
+`simstack up` starts the simulator, Geolocation, Tracking, and the UI bridge, which forwards
+positions to this API. On the Spark profile, live person detection also requires the shared Triton
+service. When the ROS publishers or bridge are not running, the dashboard shows that it is waiting
+for data; it marks data stale if no update arrives for 5 seconds. The dashboard polls the API every
+2 seconds.
+
+The app binds to localhost by default and keeps data only in memory; restarting
+it clears the latest sample. This workflow uses simulated telemetry. Do not
+expose the unauthenticated API publicly or connect the stack to a real vehicle
+without explicit human authorization.
+
+The ROS bridge node in [`UI/`](../UI/README.md) posts live positions to
 `http://127.0.0.1:8000/api/telemetry` by default. Override the URL with the
 launch argument `api_url:=http://HOST:8000/api/telemetry` when the API is
 reachable at a different address. If the bridge and API run in separate
@@ -38,16 +53,16 @@ containers, use an address reachable from the bridge's container rather than
 - `POST /api/telemetry` — validates and stores the latest telemetry sample.
 - `GET /api/telemetry/latest` — returns the latest sample or `null` if none has
   been received.
+- `POST /api/camera/frame` — receives an annotated JPEG frame.
+- `GET /api/camera/status` — reports whether a camera frame has been received.
+- `GET /api/camera/mjpeg` — streams the latest JPEG frames as MJPEG.
 
-  Vehicle latitude, longitude and altitude (from Geolocation) are required.
-  The tracked person's latitude, longitude and altitude (from Tracking) are
-  included when available. Heading, ground speed, battery percentage, flight
-  mode and target distance are optional because no service publishes them yet.
+  The bridge supplies vehicle latitude, longitude and altitude from Geolocation,
+  tracked-person coordinates from Tracking when available, battery percentage
+  and estimated minutes remaining from PX4, and flight time from PX4 takeoff
+  timestamps. The bridge calculates target distance from the reported positions.
+  Last telemetry time is displayed by the dashboard; no flight-mode or health
+  panel is shown.
 
-Example:
-
-```bash
-curl -X POST http://127.0.0.1:8000/api/telemetry \
-  -H 'Content-Type: application/json' \
-  -d '{"latitude":34.7304,"longitude":-86.5861,"altitude_m":25,"heading_deg":90,"ground_speed_mps":3.5,"battery_percent":85,"flight_mode":"HOLD"}'
-```
+The `POST /api/telemetry` endpoint is for the ROS bridge; the website only reads
+`GET /api/telemetry/latest`.

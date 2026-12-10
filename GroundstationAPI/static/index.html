@@ -3,154 +3,224 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#101923">
-    <title>Mini Ground Station</title>
+    <meta name="theme-color" content="#171a1d">
+    <title>HALO Control</title>
     <style>
       :root {
-        color-scheme: dark;
-        font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-        background: #101923;
-        color: #e7edf4;
+        color-scheme: light;
+        font-family: "Roboto Condensed", "Segoe UI", Arial, sans-serif;
+        background: #c9cbcc;
+        color: #292d30;
+        --panel: #fafafa;
+        --line: #b6b9ba;
+        --muted: #687176;
+        --accent: #16aec6;
       }
 
       * { box-sizing: border-box; }
-      body { margin: 0; min-width: 320px; }
-      header { border-bottom: 1px solid #263544; padding: 22px clamp(20px, 5vw, 64px); }
-      header p { margin: 5px 0 0; color: #91a2b3; font-size: 14px; }
-      h1 { margin: 0; font-size: 22px; letter-spacing: 0.02em; }
-      main { width: min(1100px, 100%); margin: 0 auto; padding: 32px 20px 56px; }
-      .status { display: flex; align-items: center; gap: 10px; color: #a9bac9; font-size: 14px; }
-      .dot { width: 9px; height: 9px; border-radius: 50%; background: #e0a43b; }
-      .dot.online { background: #42cf91; }
-      .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 16px; margin: 22px 0 36px; }
-      .card, .panel { border: 1px solid #293b4b; border-radius: 10px; background: #172330; }
-      .card { min-height: 116px; padding: 18px; }
-      .label { color: #9aabba; font-size: 13px; }
-      .value { margin-top: 12px; font-size: 25px; font-variant-numeric: tabular-nums; }
-      .unit { color: #a9bac9; font-size: 14px; }
-      .panel { padding: 22px; }
-      .panel h2 { margin: 0 0 8px; font-size: 17px; }
-      .hint { margin: 0 0 18px; color: #9aabba; font-size: 13px; line-height: 1.5; }
-      form { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px; }
-      label { display: grid; gap: 7px; color: #b7c4d0; font-size: 13px; }
-      input { width: 100%; border: 1px solid #3a4c5b; border-radius: 6px; background: #101923; color: #e7edf4; padding: 10px; font: inherit; }
-      input:focus { outline: 2px solid #4aa7e8; outline-offset: 1px; }
-      button { grid-column: 1 / -1; justify-self: start; border: 0; border-radius: 6px; background: #248bd0; color: white; padding: 10px 16px; font: inherit; font-weight: 600; cursor: pointer; }
-      button:hover { background: #37a0e8; }
-      #message { min-height: 20px; margin: 14px 0 0; color: #9aabba; font-size: 13px; }
-      #message.error { color: #ff9e91; }
-      footer { margin-top: 24px; color: #91a2b3; font-size: 13px; }
-      footer a { color: #7fc4f5; }
+      html, body { width: 100%; min-width: 320px; min-height: 100%; margin: 0; }
+      body { height: 100vh; overflow: hidden; }
+      button { color: inherit; font: inherit; }
+      .app { display: flex; flex-direction: column; width: 100%; height: 100%; }
+      .topbar {
+        display: flex; align-items: center; justify-content: space-between; gap: 18px;
+        min-height: 46px; padding: 0 16px; background: #f7f7f7; border-bottom: 1px solid #aeb1b2;
+        box-shadow: inset 0 1px #fff;
+      }
+      .brand { display: flex; align-items: center; gap: 10px; min-width: max-content; }
+      h1 { margin: 0; color: #34383b; font-size: 14px; font-weight: 600; letter-spacing: .03em; }
+      .toolbar {
+        display: flex; align-items: center; gap: 4px; min-height: 40px; padding: 4px 12px;
+        overflow-x: auto; background: #e5e6e6; border-bottom: 1px solid #b8bbbc;
+      }
+      .toolbar-label { margin: 0 8px 0 3px; color: #697176; font-size: 9px; font-weight: 700; letter-spacing: .12em; white-space: nowrap; }
+      .toggle {
+        display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 28px;
+        padding: 0 10px; border: 1px solid transparent; border-radius: 2px; background: transparent;
+        color: #454b4f; cursor: pointer; font-size: 11px; white-space: nowrap;
+      }
+      .toggle:hover { border-color: #a7adaf; background: #f3f4f4; color: #202528; }
+      .toggle[aria-pressed="true"] { border-color: #9dcbd1; background: #d9f0f3; color: #087c91; }
+      .workspace {
+        display: grid; flex: 1; min-height: 0; grid-template-columns: minmax(290px, 32%) minmax(0, 68%);
+        gap: 7px; padding: 7px; background: #c9cbcc;
+      }
+      .left-column, .right-column { min-height: 0; }
+      .left-column { display: flex; flex-direction: column; gap: 7px; overflow: auto; }
+      .panel { overflow: hidden; border: 1px solid #aeb2b3; border-radius: 2px; background: var(--panel); box-shadow: 0 1px #b4b7b8; }
+      .panel-heading {
+        display: flex; align-items: center; justify-content: space-between; gap: 10px;
+        min-height: 31px; padding: 0 10px; border-bottom: 1px solid #d0d2d3;
+        background: #eeeeee; color: #40464a; font-size: 10px; font-weight: 700; letter-spacing: .08em;
+        text-transform: uppercase;
+      }
+      .panel-heading small { color: var(--muted); font-size: 9px; font-weight: 500; letter-spacing: 0; text-transform: none; }
+      .data-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; background: #d3d5d5; }
+      .datum { min-height: 57px; padding: 9px 10px; background: #fafafa; }
+      .datum-label { color: #747b7f; font-size: 9px; letter-spacing: .1em; text-transform: uppercase; }
+      .datum-value { margin-top: 7px; overflow: hidden; color: #303639; font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; font-size: clamp(14px, 1.3vw, 18px); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+      .datum-value .unit { margin-left: 3px; color: #737b7f; font-family: inherit; font-size: 9px; }
+      #flight-time { color: #168da1; font-size: 13px; }
+      #received-at { font-size: 12px; }
+      .source-note { padding: 9px 10px; color: #737b7f; font-size: 10px; line-height: 1.45; }
+      .right-column { display: flex; }
+      .camera-panel { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+      .camera-wrap { position: relative; display: grid; flex: 1; min-height: 0; place-items: center; background: #d0d2d2; }
+      .camera-frame { display: block; width: 100%; height: 100%; object-fit: contain; }
+      [hidden] { display: none !important; }
+      @media (max-width: 760px) {
+        body { height: auto; min-height: 100vh; overflow: auto; }
+        .app { min-height: 100vh; height: auto; }
+        .topbar { min-height: 54px; padding: 0 12px; }
+        .toolbar { padding: 8px 10px; }
+        .toolbar-label { display: none; }
+        .workspace { grid-template-columns: 1fr; padding: 8px; }
+        .left-column { overflow: visible; }
+        .right-column { min-height: 48vh; }
+        .camera-panel { min-height: 48vh; }
+        .camera-wrap { min-height: 42vh; }
+      }
+      @media (max-width: 420px) {
+        .datum { min-height: 58px; padding: 9px; }
+      }
     </style>
   </head>
   <body>
-    <header>
-      <h1>Mini Ground Station</h1>
-      <p>Telemetry dashboard · local test setup</p>
-    </header>
-    <main>
-      <div class="status"><span class="dot" id="status-dot"></span><span id="connection-status">Connecting to API…</span></div>
-      <section class="grid" aria-label="Latest telemetry">
-        <article class="card"><div class="label">Latitude</div><div class="value" id="latitude">—</div></article>
-        <article class="card"><div class="label">Longitude</div><div class="value" id="longitude">—</div></article>
-        <article class="card"><div class="label">Altitude</div><div class="value"><span id="altitude">—</span> <span class="unit">m</span></div></article>
-        <article class="card"><div class="label">Heading</div><div class="value"><span id="heading">—</span> <span class="unit">°</span></div></article>
-        <article class="card"><div class="label">Ground speed</div><div class="value"><span id="speed">—</span> <span class="unit">m/s</span></div></article>
-        <article class="card"><div class="label">Battery</div><div class="value"><span id="battery">—</span> <span class="unit">%</span></div></article>
-        <article class="card"><div class="label">Flight mode</div><div class="value" id="mode">—</div></article>
-        <article class="card"><div class="label">Target latitude</div><div class="value" id="target-latitude">—</div></article>
-        <article class="card"><div class="label">Target longitude</div><div class="value" id="target-longitude">—</div></article>
-        <article class="card"><div class="label">Target altitude</div><div class="value"><span id="target-altitude">—</span> <span class="unit">m</span></div></article>
-        <article class="card"><div class="label">Target distance</div><div class="value"><span id="target-distance">—</span> <span class="unit">m</span></div></article>
-        <article class="card"><div class="label">Last received</div><div class="value" id="received-at" style="font-size: 17px">Waiting for data</div></article>
-      </section>
+    <div class="app">
+      <header class="topbar">
+        <div class="brand">
+          <div>
+            <h1>HALO GROUND STATION</h1>
+          </div>
+        </div>
+      </header>
 
-      <section class="panel">
-        <h2>Send test telemetry</h2>
-        <p class="hint">Submit a sample position and status to check the API. This demo only stores and displays telemetry; it does not control a vehicle.</p>
-        <form id="telemetry-form">
-          <label>Latitude<input name="latitude" type="number" min="-90" max="90" step="any" value="34.7304" required></label>
-          <label>Longitude<input name="longitude" type="number" min="-180" max="180" step="any" value="-86.5861" required></label>
-          <label>Altitude (m)<input name="altitude_m" type="number" step="any" value="25" required></label>
-          <label>Heading (°)<input name="heading_deg" type="number" min="0" max="359.999" step="any" value="90" required></label>
-          <label>Ground speed (m/s)<input name="ground_speed_mps" type="number" min="0" step="any" value="3.5" required></label>
-          <label>Battery (%)<input name="battery_percent" type="number" min="0" max="100" step="any" value="85" required></label>
-          <label>Flight mode<input name="flight_mode" type="text" maxlength="40" value="HOLD" required></label>
-          <button type="submit">Send sample</button>
-        </form>
-        <p id="message" role="status" aria-live="polite"></p>
-      </section>
-      <footer>API: <a href="/docs">interactive API docs</a> · Updates every 2 seconds</footer>
-    </main>
+      <nav class="toolbar" aria-label="Dashboard display controls">
+        <span class="toolbar-label">DISPLAY</span>
+        <button class="toggle" type="button" data-panel="vehicle-panel" aria-pressed="true">Vehicle data</button>
+        <button class="toggle" type="button" data-panel="battery-panel" aria-pressed="true">Battery</button>
+        <button class="toggle" type="button" data-panel="target-panel" aria-pressed="true">Target data</button>
+        <button class="toggle" type="button" data-panel="system-panel" aria-pressed="true">Flight info</button>
+        <button class="toggle" type="button" data-panel="camera-panel" aria-pressed="true">Camera feed</button>
+      </nav>
+
+      <main class="workspace">
+        <aside class="left-column" aria-label="Telemetry panels">
+          <section class="panel" id="vehicle-panel">
+            <div class="panel-heading">Vehicle</div>
+            <div class="data-grid">
+              <article class="datum"><div class="datum-label">Latitude</div><div class="datum-value" id="latitude">—</div></article>
+              <article class="datum"><div class="datum-label">Longitude</div><div class="datum-value" id="longitude">—</div></article>
+              <article class="datum"><div class="datum-label">Altitude</div><div class="datum-value"><span id="altitude">—</span><span class="unit">m</span></div></article>
+            </div>
+          </section>
+
+          <section class="panel" id="target-panel">
+            <div class="panel-heading">Tracked target</div>
+            <div class="data-grid">
+              <article class="datum"><div class="datum-label">Latitude</div><div class="datum-value" id="target-latitude">—</div></article>
+              <article class="datum"><div class="datum-label">Longitude</div><div class="datum-value" id="target-longitude">—</div></article>
+              <article class="datum"><div class="datum-label">Altitude</div><div class="datum-value"><span id="target-altitude">—</span><span class="unit">m</span></div></article>
+              <article class="datum"><div class="datum-label">Distance</div><div class="datum-value"><span id="target-distance">—</span><span class="unit">m</span></div></article>
+            </div>
+          </section>
+
+          <section class="panel" id="battery-panel">
+            <div class="panel-heading">Battery</div>
+            <div class="data-grid">
+              <article class="datum"><div class="datum-label">Battery remaining</div><div class="datum-value"><span id="battery">—</span><span class="unit">%</span></div></article>
+              <article class="datum"><div class="datum-label">Expected time left</div><div class="datum-value"><span id="battery-time-remaining">—</span><span class="unit">min</span></div></article>
+            </div>
+          </section>
+
+          <section class="panel" id="system-panel">
+            <div class="panel-heading">Flight / telemetry</div>
+            <div class="data-grid">
+              <article class="datum"><div class="datum-label">Flight time</div><div class="datum-value" id="flight-time">—</div></article>
+              <article class="datum"><div class="datum-label">Last telemetry</div><div class="datum-value" id="received-at">—</div></article>
+            </div>
+            <div class="source-note">Read-only telemetry from ROS through the UI bridge. This dashboard does not control the vehicle.</div>
+          </section>
+        </aside>
+
+        <section class="right-column" id="camera-panel" aria-label="Camera feed panel">
+          <div class="panel camera-panel">
+            <div class="panel-heading">Camera / Perception</div>
+            <div class="camera-wrap">
+              <img class="camera-frame" id="camera-feed"
+                   src="/api/camera/mjpeg" alt="Live annotated drone camera feed">
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
     <script>
       const fields = {
         latitude: "latitude",
         longitude: "longitude",
         altitude_m: "altitude",
-        heading_deg: "heading",
-        ground_speed_mps: "speed",
         battery_percent: "battery",
-        flight_mode: "mode",
+        battery_time_remaining_s: "battery-time-remaining",
         target_latitude: "target-latitude",
         target_longitude: "target-longitude",
         target_altitude_m: "target-altitude",
         target_distance_m: "target-distance",
       };
-      const message = document.getElementById("message");
-      const dot = document.getElementById("status-dot");
-      const connectionStatus = document.getElementById("connection-status");
+      function formatFlightTime(value) {
+        const total = Math.max(0, Math.floor(value));
+        const hours = Math.floor(total / 3600).toString().padStart(2, "0");
+        const minutes = Math.floor((total % 3600) / 60).toString().padStart(2, "0");
+        const seconds = (total % 60).toString().padStart(2, "0");
+        return `${hours}:${minutes}:${seconds}`;
+      }
 
       function showTelemetry(data) {
+        document.getElementById("flight-time").textContent =
+          typeof data.flight_time_s === "number" ? formatFlightTime(data.flight_time_s) : "—";
         for (const [key, elementId] of Object.entries(fields)) {
           const value = data[key];
+          if (key === "battery_time_remaining_s" && typeof value === "number") {
+            document.getElementById(elementId).textContent =
+              (value / 60).toFixed(0);
+            continue;
+          }
           document.getElementById(elementId).textContent =
-            typeof value === "number" ? value.toFixed(4).replace(/\.?0+$/, "") : value ?? "—";
+            typeof value === "number" ? value.toFixed(5).replace(/\.?0+$/, "") : value ?? "—";
         }
         document.getElementById("received-at").textContent =
           new Date(data.received_at).toLocaleTimeString();
       }
 
+      let lastTelemetryWarning = 0;
       async function refreshTelemetry() {
         try {
-          const response = await fetch("/api/telemetry/latest");
+          const response = await fetch("/api/telemetry/latest", { cache: "no-store" });
           if (!response.ok) throw new Error(`API returned ${response.status}`);
           const data = await response.json();
-          dot.classList.add("online");
-          connectionStatus.textContent = "API connected";
-          if (data) showTelemetry(data);
+          if (data) {
+            showTelemetry(data);
+          }
         } catch (error) {
-          dot.classList.remove("online");
-          connectionStatus.textContent = "API unavailable";
-          message.textContent = error.message;
-          message.classList.add("error");
+          if (Date.now() - lastTelemetryWarning > 5000) {
+            console.warn("Telemetry refresh failed:", error);
+            lastTelemetryWarning = Date.now();
+          }
         }
       }
 
-      document.getElementById("telemetry-form").addEventListener("submit", async (event) => {
-        event.preventDefault();
-        const form = new FormData(event.currentTarget);
-        const payload = Object.fromEntries(form.entries());
-        for (const key of Object.keys(payload)) {
-          if (key !== "flight_mode") payload[key] = Number(payload[key]);
-        }
-
-        message.textContent = "Sending…";
-        message.classList.remove("error");
-        try {
-          const response = await fetch("/api/telemetry", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload),
-          });
-          const data = await response.json();
-          if (!response.ok) throw new Error(data.detail?.[0]?.msg ?? `API returned ${response.status}`);
-          showTelemetry(data);
-          message.textContent = "Sample received.";
-        } catch (error) {
-          message.textContent = `Could not send telemetry: ${error.message}`;
-          message.classList.add("error");
-        }
-      });
+      for (const button of document.querySelectorAll(".toggle")) {
+        const panel = document.getElementById(button.dataset.panel);
+        const saved = localStorage.getItem(`halo-display-${button.dataset.panel}`);
+        const visible = saved === null ? true : saved === "true";
+        button.setAttribute("aria-pressed", String(visible));
+        panel.hidden = !visible;
+        button.addEventListener("click", () => {
+          const nextVisible = button.getAttribute("aria-pressed") !== "true";
+          button.setAttribute("aria-pressed", String(nextVisible));
+          panel.hidden = !nextVisible;
+          localStorage.setItem(`halo-display-${button.dataset.panel}`, String(nextVisible));
+        });
+      }
 
       refreshTelemetry();
       setInterval(refreshTelemetry, 2000);

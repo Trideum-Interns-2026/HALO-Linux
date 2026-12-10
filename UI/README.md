@@ -5,8 +5,10 @@ person position (Tracking), translates them to JSON and posts them over HTTP to 
 web API in [`GroundstationAPI/`](../GroundstationAPI/README.md), which serves the website.
 The UI never talks to ROS or the vehicle directly, and this node never commands the vehicle.
 
-Not yet published: heading, ground speed, battery, flight mode and distance to the person. No
-service publishes them (range is internal to Tracking), so the dashboard shows "—" for them.
+The dashboard shows only vehicle position, tracked target position and distance, battery remaining
+percentage and estimated minutes left, flight time, and last telemetry time. Target distance is
+calculated as the straight-line WGS84 distance between the drone and target positions. Flight time
+uses PX4's takeoff and system timestamps and freezes when PX4 reports the vehicle landed.
 
 ## Topics
 
@@ -14,7 +16,12 @@ service publishes them (range is internal to Tracking), so the dashboard shows "
 | --- | --- | --- | --- |
 | in | `/geolocation/position` | `geolocation_msgs/GeolocationState` | reliable, depth 10 |
 | in | `/tracking/position` | `tracking_msgs/TrackingState` | reliable, depth 10 |
+| in | `/fmu/out/battery_status_v1` | `px4_msgs/BatteryStatus` | sensor-data QoS |
+| in | `/fmu/out/vehicle_status_v4` | `px4_msgs/VehicleStatus` | sensor-data QoS |
+| in | `/fmu/out/vehicle_land_detected` | `px4_msgs/VehicleLandDetected` | sensor-data QoS |
+| in | `/perception/debug_image/compressed` | `sensor_msgs/CompressedImage` | annotated JPEG camera feed |
 | out | HTTP `POST` to `api_url` | JSON, see the web API's `Telemetry` model | n/a |
+| out | HTTP `POST` to `camera_api_url` | JPEG bytes | n/a |
 
 Nothing is posted until there is a fresh drone position. The person's fields are left out when
 Tracking has no fresh position. Error bounds are not forwarded yet.
@@ -25,7 +32,13 @@ Tracking has no fresh position. Error bounds are not forwarded yet.
 | --- | --- | --- |
 | `geolocation_topic` | `/geolocation/position` | Drone position input |
 | `tracking_topic` | `/tracking/position` | Person position input |
+| `battery_status_topic` | `/fmu/out/battery_status_v1` | PX4 battery status input |
+| `vehicle_status_topic` | `/fmu/out/vehicle_status_v4` | PX4 takeoff and system timestamps |
+| `land_detected_topic` | `/fmu/out/vehicle_land_detected` | Freeze flight time when landed |
 | `api_url` | `http://127.0.0.1:8000/api/telemetry` | Web API endpoint (launch arg `api_url:=`) |
+| `camera_topic` | `/perception/debug_image/compressed` | Annotated compressed camera image input |
+| `camera_api_url` | `http://127.0.0.1:8000/api/camera/frame` | JPEG frame upload endpoint |
+| `camera_post_rate_hz` | `10.0` | Maximum rate for forwarding camera frames |
 | `post_rate_hz` | `2.0` | How often the latest positions are posted |
 | `maximum_input_age_s` | `2.0` | Inputs received longer ago than this are dropped |
 | `http_timeout_s` | `1.0` | Per-request timeout; the POST runs off the ROS thread |

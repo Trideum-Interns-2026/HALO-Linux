@@ -15,7 +15,7 @@ setup(
     zip_safe=True,
     maintainer="Cohen Hill",
     maintainer_email="cohen.hill@ascte.org",
-    description="Bridge from ROS position topics to the ground-station web API.",
+    description="Bridge from ROS position and PX4 status topics to the ground-station web API.",
     license="Apache-2.0",
     tests_require=["pytest"],
     entry_points={"console_scripts": ["ui_bridge = ui.ui_bridge_node:main"]},

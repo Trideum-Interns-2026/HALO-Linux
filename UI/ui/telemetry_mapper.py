@@ -1,4 +1,4 @@
-"""Pure functions that turn Geolocation / Tracking positions into the web API's JSON.
+"""Pure functions that turn ROS telemetry into the web API's JSON.
 
 No ROS calls in here, so it is unit-testable without ROS. Inputs are plain tuples
 (latitude_deg, longitude_deg, altitude_m).
@@ -8,6 +8,12 @@ import math
 from typing import Optional, Tuple
 
 Position = Tuple[float, float, float]
+WGS84_SEMI_MAJOR_AXIS_M = 6_378_137.0
+WGS84_INVERSE_FLATTENING = 298.257223563
+WGS84_ECCENTRICITY_SQUARED = (
+    (1.0 / WGS84_INVERSE_FLATTENING) *
+    (2.0 - 1.0 / WGS84_INVERSE_FLATTENING)
+)
 
 
 def is_valid_position(position: Position) -> bool:
@@ -23,10 +29,39 @@ def is_fresh(stamp_s: float, now_s: float, max_age_s: float) -> bool:
     return abs(now_s - stamp_s) <= max_age_s
 
 
-def build_telemetry(drone: Optional[Position], person: Optional[Position]) -> Optional[dict]:
+def position_distance_m(first: Position, second: Position) -> float:
+    """Return straight-line distance between two WGS84 LLA positions in metres."""
+    def to_ecef(position: Position) -> Tuple[float, float, float]:
+        latitude, longitude, altitude = position
+        latitude_rad = math.radians(latitude)
+        longitude_rad = math.radians(longitude)
+        sin_latitude = math.sin(latitude_rad)
+        cos_latitude = math.cos(latitude_rad)
+        prime_vertical_radius = WGS84_SEMI_MAJOR_AXIS_M / math.sqrt(
+            1.0 - WGS84_ECCENTRICITY_SQUARED * sin_latitude * sin_latitude
+        )
+        return (
+            (prime_vertical_radius + altitude) * cos_latitude * math.cos(longitude_rad),
+            (prime_vertical_radius + altitude) * cos_latitude * math.sin(longitude_rad),
+            (prime_vertical_radius * (1.0 - WGS84_ECCENTRICITY_SQUARED) + altitude)
+            * sin_latitude,
+        )
+
+    first_ecef = to_ecef(first)
+    second_ecef = to_ecef(second)
+    return math.sqrt(sum((a - b) ** 2 for a, b in zip(first_ecef, second_ecef)))
+
+
+def build_telemetry(
+    drone: Optional[Position],
+    person: Optional[Position],
+    battery: Optional[dict] = None,
+    flight_time_s: Optional[float] = None,
+) -> Optional[dict]:
     """Build the API payload. None when there is no valid drone position (the API requires one).
 
-    The person's fields are left out when there is no valid person position.
+    Person fields are left out when no valid person position is available. Optional battery and
+    flight-time values are included when supplied by the bridge.
     """
     if drone is None or not is_valid_position(drone):
         return None
@@ -35,6 +70,11 @@ def build_telemetry(drone: Optional[Position], person: Optional[Position]) -> Op
         payload["target_latitude"] = person[0]
         payload["target_longitude"] = person[1]
         payload["target_altitude_m"] = person[2]
+        payload["target_distance_m"] = position_distance_m(drone, person)
+    if battery:
+        payload.update(battery)
+    if flight_time_s is not None:
+        payload["flight_time_s"] = flight_time_s
     return payload
 
 

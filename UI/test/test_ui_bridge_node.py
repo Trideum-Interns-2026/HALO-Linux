@@ -4,7 +4,9 @@ import threading
 import pytest
 import rclpy
 from geolocation_msgs.msg import GeolocationState
+from px4_msgs.msg import BatteryStatus, VehicleLandDetected, VehicleStatus
 from rclpy.parameter import Parameter
+from sensor_msgs.msg import CompressedImage
 from tracking_msgs.msg import TrackingState
 
 from ui.ui_bridge_node import UiBridgeNode
@@ -17,6 +19,12 @@ class FakePoster:
         self.event = threading.Event()
 
     def post(self, payload):
+        self.payloads.append(payload)
+        self.event.set()
+        if self.error:
+            raise self.error
+
+    def post_bytes(self, payload, content_type):
         self.payloads.append(payload)
         self.event.set()
         if self.error:
@@ -63,6 +71,12 @@ def test_defaults(make_node):
     assert node.get_parameter("geolocation_topic").value == "/geolocation/position"
     assert node.get_parameter("tracking_topic").value == "/tracking/position"
     assert node.get_parameter("api_url").value == "http://127.0.0.1:8000/api/telemetry"
+    assert node.get_parameter("camera_topic").value == "/perception/debug_image/compressed"
+    assert node.get_parameter("camera_api_url").value == "http://127.0.0.1:8000/api/camera/frame"
+    assert node.get_parameter("camera_post_rate_hz").value == 10.0
+    assert node.get_parameter("battery_status_topic").value == "/fmu/out/battery_status_v1"
+    assert node.get_parameter("vehicle_status_topic").value == "/fmu/out/vehicle_status_v4"
+    assert node.get_parameter("land_detected_topic").value == "/fmu/out/vehicle_land_detected"
     assert node.get_parameter("post_rate_hz").value == 2.0
     assert node.get_parameter("maximum_input_age_s").value == 2.0
 
@@ -76,7 +90,64 @@ def test_posts_drone_and_person(make_node):
     assert poster.event.wait(2.0)
     assert poster.payloads[0] == {
         "latitude": 34.73, "longitude": -86.58, "altitude_m": 120.0,
-        "target_latitude": 34.7301, "target_longitude": -86.5801, "target_altitude_m": 118.5}
+        "target_latitude": 34.7301, "target_longitude": -86.5801, "target_altitude_m": 118.5,
+        "target_distance_m": pytest.approx(14.5, abs=0.2)}
+
+
+def test_posts_only_valid_battery_percentage_and_time_remaining(make_node):
+    node = make_node(FakePoster())
+    node._on_drone(drone_msg(node))
+    battery = BatteryStatus()
+    battery.connected = True
+    battery.remaining = 0.84
+    battery.time_remaining_s = 900.0
+    node._on_battery(battery)
+    payload = node.build_payload()
+    assert payload["battery_percent"] == pytest.approx(84.0)
+    assert payload["battery_time_remaining_s"] == pytest.approx(900.0)
+    assert "battery_voltage_v" not in payload
+    assert "flight_mode" not in payload
+
+
+def test_invalid_battery_sentinels_are_omitted(make_node):
+    node = make_node(FakePoster())
+    node._on_drone(drone_msg(node))
+    battery = BatteryStatus()
+    battery.remaining = -1.0
+    battery.time_remaining_s = float("nan")
+    node._on_battery(battery)
+    payload = node.build_payload()
+    assert "battery_percent" not in payload
+    assert "battery_time_remaining_s" not in payload
+
+
+def test_flight_time_uses_px4_timestamps_and_freezes_when_landed(make_node):
+    node = make_node(FakePoster())
+    node._on_drone(drone_msg(node))
+    landed = VehicleLandDetected()
+    landed.landed = False
+    node._on_land_detected(landed)
+    vehicle = VehicleStatus()
+    vehicle.takeoff_time = 10_000_000
+    vehicle.timestamp = 11_250_000
+    node._on_vehicle_status(vehicle)
+    assert node.build_payload()["flight_time_s"] == pytest.approx(1.25)
+
+    landed.landed = True
+    node._on_land_detected(landed)
+    vehicle.timestamp = 20_000_000
+    node._on_vehicle_status(vehicle)
+    assert node.build_payload()["flight_time_s"] == pytest.approx(1.25)
+
+
+def test_stale_battery_data_is_not_posted(make_node):
+    node = make_node(FakePoster(), maximum_input_age_s=0.5)
+    node._on_drone(drone_msg(node))
+    battery = BatteryStatus()
+    battery.connected = True
+    node._on_battery(battery)
+    node._battery = (node._battery[0] - 10.0, node._battery[1])
+    assert "battery_percent" not in node.build_payload()
 
 
 def test_nothing_posted_without_inputs(make_node):
@@ -84,6 +155,18 @@ def test_nothing_posted_without_inputs(make_node):
     node = make_node(poster)
     node._on_timer()
     assert not poster.event.wait(0.2)
+
+
+def test_posts_compressed_camera_frame(make_node):
+    poster = FakePoster()
+    node = make_node(poster)
+    frame = CompressedImage()
+    frame.format = "jpeg"
+    frame.data = b"\xff\xd8\xff\xd9"
+    node._on_camera(frame)
+    node._on_camera_timer()
+    assert poster.event.wait(2.0)
+    assert poster.payloads == [b"\xff\xd8\xff\xd9"]
 
 
 def test_person_only_posts_nothing(make_node):

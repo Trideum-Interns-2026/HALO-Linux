@@ -3,13 +3,15 @@
 <package format="3">
   <name>ui</name>
   <version>0.1.0</version>
-  <description>HALO UI bridge: translates Geolocation and Tracking positions to JSON and posts them to the ground-station web API over HTTP.</description>
+  <description>HALO UI bridge: translates ROS positions, PX4 flight time and camera data for the web API.</description>
   <maintainer email="cohen.hill@ascte.org">Cohen Hill</maintainer>
   <license>Apache-2.0</license>
 
   <depend>rclpy</depend>
   <depend>geolocation_msgs</depend>
   <depend>tracking_msgs</depend>
+  <depend>sensor_msgs</depend>
+  <depend>px4_msgs</depend>
 
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
