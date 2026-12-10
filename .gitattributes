@@ -1,0 +1,2 @@
+Worlds/my_map/meshes/*.obj filter=lfs diff=lfs merge=lfs -text
+Worlds/my_map/meshes/*.jpg filter=lfs diff=lfs merge=lfs -text

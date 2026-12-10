@@ -9,12 +9,25 @@ set -u
 
 REPO="$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")"
 PX4_GAZEBO_DIR="/opt/px4-gazebo"
-PX4_GZ_MODELS="${REPO}/Simulation/models"
-PX4_GZ_WORLDS="${PX4_GAZEBO_DIR}/share/gz/worlds"
+REPO_MODELS="${REPO}/Simulation/models"
+PX4_MODELS="${PX4_GAZEBO_DIR}/share/gz/models"
+# PX4 spawns file://${PX4_GZ_MODELS}/<model>/model.sdf, so this must be ONE folder, never a
+# list: the repo's overlay (x500_depth with the camera tilted 15 deg down) when it has the model,
+# else PX4's. Both folders go on GZ_SIM_RESOURCE_PATH (repo first) for the model:// includes.
+sim_model="${PX4_SIM_MODEL:-gz_x500_depth}"
+if [[ -f "${REPO_MODELS}/${sim_model#gz_}/model.sdf" ]]; then
+    PX4_GZ_MODELS="$REPO_MODELS"
+else
+    PX4_GZ_MODELS="$PX4_MODELS"
+fi
+# Folder holding <PX4_GZ_WORLD>.sdf. Defaults to PX4's worlds; set it to load a repo world, e.g.
+# PX4_GZ_WORLDS=/workspace/Worlds/huntsville PX4_GZ_WORLD=Downtown_huntsville fly
+PX4_GZ_WORLDS="${PX4_GZ_WORLDS:-${PX4_GAZEBO_DIR}/share/gz/worlds}"
 PX4_GZ_PLUGINS="${PX4_GAZEBO_DIR}/lib/gz/plugins"
 export PX4_GZ_MODELS PX4_GZ_WORLDS PX4_GZ_PLUGINS
 export PX4_GZ_SERVER_CONFIG="${PX4_GAZEBO_DIR}/share/gz/server.config"
-export GZ_SIM_RESOURCE_PATH="${PX4_GZ_MODELS}:${PX4_GAZEBO_DIR}/share/gz/models:${PX4_GZ_WORLDS}"\
+# Worlds/ makes repo map models (model://my_map/...) resolvable for the Big Spring Park world.
+export GZ_SIM_RESOURCE_PATH="${REPO_MODELS}:${PX4_MODELS}:${PX4_GZ_WORLDS}:${REPO}/Worlds"\
 "${GZ_SIM_RESOURCE_PATH:+:${GZ_SIM_RESOURCE_PATH}}"
 export GZ_SIM_SYSTEM_PLUGIN_PATH="${PX4_GZ_PLUGINS}"\
 "${GZ_SIM_SYSTEM_PLUGIN_PATH:+:${GZ_SIM_SYSTEM_PLUGIN_PATH}}"

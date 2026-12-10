@@ -41,8 +41,16 @@ ap.add_argument("--no-fix-mtl", action="store_true",
                 help="don't rewrite absolute texture paths in .mtl files")
 ap.add_argument("--model-folder", default="my_map",
                 help="model folder name used in model:// URIs")
-ap.add_argument("--world-name", default="my_world")
+ap.add_argument("--world-name", default=None,
+                help="Gazebo world name (default: the --out file name without .sdf; PX4 needs "
+                     "them equal, since PX4_GZ_WORLD names both the file and the world)")
 ap.add_argument("--out", default="my_world_levels.sdf")
+# GPS reference of the world origin (PX4 GPS, Geolocation and Tracking read positions from it).
+# Defaults: Big Spring Park, downtown Huntsville (approximate; set the exported map's real origin).
+ap.add_argument("--lat", type=float, default=34.7293, help="latitude of the origin, deg")
+ap.add_argument("--lon", type=float, default=-86.5869, help="longitude of the origin, deg")
+ap.add_argument("--elev", type=float, default=186.0,
+                help="elevation of the origin, m above the WGS84 ellipsoid")
 ap.add_argument("--buffer", type=float, default=30.0,
                 help="meters around each level where it starts loading")
 ap.add_argument("--z-pad", type=float, default=100.0,
@@ -50,6 +58,8 @@ ap.add_argument("--z-pad", type=float, default=100.0,
 ap.add_argument("--performer", default="",
                 help="model name of the robot (only if it is in this world file)")
 args = ap.parse_args()
+if args.world_name is None:
+    args.world_name = os.path.splitext(os.path.basename(args.out))[0]
 
 files = sorted(glob.glob(os.path.join(args.meshes_dir, args.pattern)))
 if not files:
@@ -166,12 +176,48 @@ world = f"""<?xml version="1.0"?>
     <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors">
       <render_engine>ogre2</render_engine>
     </plugin>
+    <!-- A world that lists its own plugins does not get PX4's server.config set: PX4's IMU,
+         GPS, barometer, compass and contact sensors need these or the vehicle cannot arm. -->
+    <plugin filename="gz-sim-imu-system" name="gz::sim::systems::Imu"/>
+    <plugin filename="gz-sim-navsat-system" name="gz::sim::systems::NavSat"/>
+    <plugin filename="gz-sim-air-pressure-system" name="gz::sim::systems::AirPressure"/>
+    <plugin filename="gz-sim-magnetometer-system" name="gz::sim::systems::Magnetometer"/>
+    <plugin filename="gz-sim-contact-system" name="gz::sim::systems::Contact"/>
+
+    <!-- Same step as PX4's default world. -->
+    <physics name="4ms" type="ignored">
+      <max_step_size>0.004</max_step_size>
+      <real_time_factor>1.0</real_time_factor>
+    </physics>
+
+    <spherical_coordinates>
+      <surface_model>EARTH_WGS84</surface_model>
+      <world_frame_orientation>ENU</world_frame_orientation>
+      <latitude_deg>{args.lat}</latitude_deg>
+      <longitude_deg>{args.lon}</longitude_deg>
+      <elevation>{args.elev}</elevation>
+    </spherical_coordinates>
 
     <scene>
-      <ambient>1 1 1 1</ambient>
+      <ambient>0.6 0.6 0.6 1</ambient>
       <background>0.7 0.8 1 1</background>
       <shadows>false</shadows>
     </scene>
+
+    <!-- Sun: directional light from the south-east, high in the sky, with shadows off for speed. -->
+    <light type="directional" name="sun">
+      <cast_shadows>false</cast_shadows>
+      <pose>0 0 100 0 0 0</pose>
+      <diffuse>0.9 0.9 0.85 1</diffuse>
+      <specular>0.3 0.3 0.3 1</specular>
+      <attenuation>
+        <range>2000</range>
+        <constant>0.9</constant>
+        <linear>0.01</linear>
+        <quadratic>0.001</quadratic>
+      </attenuation>
+      <direction>-0.5 0.4 -0.9</direction>
+    </light>
 {''.join(models_xml)}
 
     <!-- Levels: chunks load/unload as the performer approaches -->
@@ -186,4 +232,5 @@ world = f"""<?xml version="1.0"?>
 with open(args.out, "w") as f:
     f.write(world)
 print(f"\nWrote {args.out} with {len(files)} chunks/levels.")
-print(f"Run:  gz sim {args.out} --levels")
+print(f"Fly it: PX4_GZ_WORLDS={os.path.dirname(os.path.abspath(args.out))} "
+      f"PX4_GZ_WORLD={args.world_name} fly   (needs {args.model_folder}/ on GZ_SIM_RESOURCE_PATH)")
