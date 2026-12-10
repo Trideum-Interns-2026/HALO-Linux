@@ -16,6 +16,8 @@ log/
 # Compiled binaries, in case any end up outside a build/ folder
 *.o
 *.obj
+# ...except Gazebo map meshes, which the worlds need (e.g. Big Spring Park chunks)
+!Worlds/**/*.obj
 *.exe
 *.out
 

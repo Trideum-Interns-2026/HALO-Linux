@@ -1,3 +1,17 @@
-export GZ_SIM_RESOURCE_PATH="/workspace/Worlds${GZ_SIM_RESOURCE_PATH:+:$GZ_SIM_RESOURCE_PATH}"
+Big Spring Park (downtown Huntsville) map: 54 chunks in meshes/, about 680 x 694 m.
+World file: Worlds/my_world_levels.sdf (world name my_world_levels).
 
-might have to run this command before running if doesnt work immediately
+The meshes and texture are stored in Git LFS (.gitattributes). If they are small text files starting
+with "version https://git-lfs", install git-lfs and run `git lfs pull`.
+
+Fly it (the sim launcher puts /workspace/Worlds on GZ_SIM_RESOURCE_PATH itself):
+    PX4_GZ_WORLDS=/workspace/Worlds PX4_GZ_WORLD=my_world_levels HALO_SIM_WAIT_S=240 HALO_WORLD_WAIT_S=240 /workspace/scripts/sim_stack up --gui
+
+Regenerate the world after re-exporting the chunks (needs: pip install trimesh --break-system-packages).
+--rot turns Blender's Y-up export upright; --auto-ground puts the lowest point at z = 0; the extra
+-10.4 m puts the ground at the drone's start (the origin) at z = 0, so the drone spawns on it:
+    python3 /workspace/scripts/gen_levels.py /workspace/Worlds/my_map/meshes \
+        --out /workspace/Worlds/my_world_levels.sdf --rot 90 0 0 --auto-ground --offset 0 0 -10.4
+
+GPS reference of the origin (--lat/--lon/--elev) is approximate Big Spring Park; set the real one
+if the export's origin is known.
