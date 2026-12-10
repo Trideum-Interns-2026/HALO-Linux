@@ -1,7 +1,9 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <algorithm>
 #include <limits>
+#include <vector>
 
 #include "movement/follow_logic.hpp"
 
@@ -40,6 +42,106 @@ TEST(Defaults, SanitizeLeavesTheDefaultsUntouched) {
     EXPECT_DOUBLE_EQ(s.max_forward_m_s, p.max_forward_m_s);
     EXPECT_DOUBLE_EQ(s.max_yaw_rate_deg_s, p.max_yaw_rate_deg_s);
     EXPECT_DOUBLE_EQ(s.search_yaw_rate_deg_s, p.search_yaw_rate_deg_s);
+}
+
+// ---------- pursuit settings (config/pursuit.yaml) ----------
+
+static FollowParams pursuitParams() {
+    FollowParams p;
+    p.max_forward_m_s = 6.5;
+    p.forward_gain = 0.8;
+    p.max_distance_m = 20.0;
+    p.max_yaw_rate_deg_s = 60.0;
+    p.max_vertical_speed_m_s = 0.5;
+    p.max_forward_accel_m_s2 = 2.0;
+    p.command_smoothing_s = 0.1;
+    return sanitize(p);
+}
+
+TEST(Pursuit, SettingsFitInsideTheHardCeilings) {
+    const FollowParams s = pursuitParams();
+    EXPECT_DOUBLE_EQ(s.max_forward_m_s, 6.5);
+    EXPECT_DOUBLE_EQ(s.forward_gain, 0.8);
+    EXPECT_DOUBLE_EQ(s.max_distance_m, 20.0);
+    EXPECT_DOUBLE_EQ(s.max_yaw_rate_deg_s, 60.0);
+    EXPECT_DOUBLE_EQ(s.max_vertical_speed_m_s, 0.5);
+}
+
+TEST(Pursuit, FarCentredRunnerIsChasedAtTheSpeedCapNeverAbove) {
+    const FollowParams s = pursuitParams();
+    // 0.8 * (20 - 6) = 11.2 m/s wanted; capped at 6.5 (stopping room at 20 m allows more).
+    EXPECT_DOUBLE_EQ(computeFollowCommand(960.0, 20.0, camera(), s).forward_m_s, 6.5);
+    EXPECT_DOUBLE_EQ(computeFollowCommand(960.0, 500.0, camera(), s).forward_m_s, 6.5);
+    // Keeping pace with a 5.9 m/s runner needs 5.9 * 0.5 + 5.9^2 / (2 * 2) = 11.65 m of
+    // stopping room: 15.65 m back. Closer than that, the stopping cap holds it below 5.9.
+    EXPECT_GE(computeFollowCommand(960.0, 15.7, camera(), s).forward_m_s, 5.9);
+    EXPECT_LT(computeFollowCommand(960.0, 15.0, camera(), s).forward_m_s, 5.9);
+}
+
+TEST(StoppingCap, ExactAtTheRoomAndZeroAtMinDistance) {
+    const FollowParams s = pursuitParams();
+    EXPECT_DOUBLE_EQ(stoppingSpeedCap(s.min_distance_m, s), 0.0);
+    EXPECT_DOUBLE_EQ(stoppingSpeedCap(1.0, s), 0.0);  // inside min distance: no approach
+    const double v = stoppingSpeedCap(12.0, s);
+    EXPECT_NEAR(v * kStopReactionS + v * v / (2.0 * s.max_forward_accel_m_s2),
+                12.0 - s.min_distance_m, 1e-9);
+}
+
+TEST(StoppingCap, OffWithoutAnAccelLimitAndNeverCapsBackingAway) {
+    FollowParams p = pursuitParams();
+    p.max_forward_accel_m_s2 = 0.0;
+    EXPECT_DOUBLE_EQ(stoppingSpeedCap(5.0, sanitize(p)), sanitize(p).max_forward_m_s);
+    const FollowParams s = pursuitParams();
+    EXPECT_DOUBLE_EQ(capApproach(-3.0, 4.0, s), -3.0);
+}
+
+TEST(StoppingCap, DefaultControllerIsUnchanged) {
+    // Defaults have no accel limit, so the original follow law is untouched.
+    EXPECT_DOUBLE_EQ(computeFollowCommand(960.0, 9.0, camera(), kP).forward_m_s, 0.7);
+}
+
+// Closed loop: a runner sprints away at 5.9 m/s, then stops dead. Ranges reach the controller
+// 0.3 s late (latency); the drone's speed is the limited command. The drone must keep up and
+// must never come inside min_distance_m.
+TEST(Pursuit, RunnerStopsDeadAndTheDroneStopsOutsideMinDistance) {
+    const FollowParams s = pursuitParams();
+    constexpr double kDt = 0.1;
+    constexpr int kLatencyTicks = 3;
+    double runner = 10.0;
+    double drone = 0.0;
+    std::vector<double> ranges(kLatencyTicks + 1, runner - drone);
+    CommandLimiter limiter;
+    double closest = 1e9;
+    double farthest_while_running = 0.0;
+    for (int i = 0; i < 600; ++i) {  // 60 s: run 30 s, then stand still
+        const bool running = i < 300;
+        runner += running ? 5.9 * kDt : 0.0;
+        const double seen = ranges.front();
+        ranges.erase(ranges.begin());
+        const VelocityCommand cmd =
+            limiter.apply(computeFollowCommand(960.0, seen, camera(), s), s, kDt);
+        ASSERT_LE(cmd.forward_m_s, s.max_forward_m_s + 1e-9);
+        drone += cmd.forward_m_s * kDt;
+        const double range = runner - drone;
+        ranges.push_back(range);
+        closest = std::min(closest, range);
+        if (running && i > 150) {
+            farthest_while_running = std::max(farthest_while_running, range);
+        }
+    }
+    EXPECT_GE(closest, s.min_distance_m);
+    EXPECT_LE(farthest_while_running, s.max_distance_m);  // kept up: never out of range
+    EXPECT_NEAR(runner - drone, s.safe_distance_m, 1.0);   // settles back at the hold distance
+}
+
+TEST(Pursuit, ForwardSpeedNeverExceedsTheCodeCeiling) {
+    FollowParams wild = pursuitParams();
+    wild.max_forward_m_s = 100.0;
+    wild.forward_gain = 100.0;
+    const FollowParams s = sanitize(wild);
+    EXPECT_DOUBLE_EQ(s.max_forward_m_s, kForwardSpeedCeilingMps);
+    EXPECT_LE(computeFollowCommand(960.0, 30.0, camera(), s).forward_m_s,
+              kForwardSpeedCeilingMps);
 }
 
 // ---------- follow: turn in place to centre ----------

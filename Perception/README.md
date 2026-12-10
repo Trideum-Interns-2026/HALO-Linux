@@ -86,15 +86,19 @@ No node calls them. They find the world name from `gz service -l` (set `WORLD` t
 opens a "Walk" window: keep it focused while you drive. Run them with `/usr/bin/python3`, not a
 virtualenv. They need `python3-tk`, and `python3-protobuf` for smooth updates.
 
-- `Perception/scripts/walk_person.py [x] [y] [yaw]` moves the `standing_person` that `spawn_person`
-  put in the world. That model is one frozen pose with no animation, so he glides. Spawn first and
-  pass the same `x y yaw` (defaults `5 0 0`). Keys: W/S forward/back, A/D turn, Q/E sidestep,
-  Shift run, X or Esc quit.
-- `Perception/scripts/walk_actor.py [x] [y] [yaw]` spawns an animated walking person (`walking_person`,
-  a Gazebo actor) and drives the target it follows (defaults `5 0 0`). Keys: W/S walk forward or back,
-  A/D turn (alone: he turns on the spot), Q/E sidestep, X or Esc quit (he stays in the world). It has no
-  run key. It removes any `standing_person` first. Gazebo cannot remove actors, so a second run reuses
-  him and walks him to the start point; restart the sim for a fresh one.
+- `Perception/scripts/walk_person.py [x] [y] [yaw]` spawns the animated person (`animated_person`, a
+  Gazebo actor with the standing person's mesh, from `Perception/models/animated_person/`) and drives
+  him (defaults `5 0 0`). Keys: W/S walk forward or back, A/D turn, Q/E sidestep, Shift sprint (run
+  animation), Space dance, X or Esc quit (he stays in the world). It removes any `standing_person` or
+  `red_sphere` first. He carries the `Perception/gz_plugins/actor_pose_control` Gazebo plugin, which
+  the script builds with cmake on first run. Gazebo cannot remove actors, so a second run reuses him
+  where he stands; restart the sim for a fresh one. He follows the ground of a heightmap world
+  (for example Huntsville): the script reads the heightmap from the world's `scene/info` and
+  raises or lowers him to it (the status line shows `ground=`). Buildings are not terrain, so he
+  walks through them. Flat worlds, or no gz-transport Python bindings: ground at z = 0.
+- `Perception/scripts/prepare_actor.py` regenerates `Perception/models/animated_person/` from the
+  Mixamo exports in `standing_person_src/anims/` (`walk.dae` required; `run`, `dance`, `idle`
+  optional). Re-run it after changing any animation.
 
 ## Measure and tune (30 Hz budget = 33 ms per frame)
 

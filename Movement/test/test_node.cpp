@@ -338,8 +338,10 @@ TEST_F(NodeTest, CentredPersonAtSafeDistanceCommandsNoMotion) {
 
 TEST_F(NodeTest, ClimbsToTwoMetresAboveEstimatedHead) {
     FakeState f;
+    // Vertical accel limit off (0 = unlimited) so this checks only the target altitude:
+    // 10 m ground + 0.875 m half height + 2 m clearance = 12.875 m; 0.5 m low * 0.2 = 0.1 m/s up.
     auto n = make({{"altitude_follow_enabled", true}, {"vertical_deadband_m", 0.0},
-                   {"vertical_gain", 0.2}}, &f);
+                   {"vertical_gain", 0.2}, {"max_vertical_accel_m_s2", 0.0}}, &f);
     n->onCameraInfo(cameraInfo());
     n->onTracking(trackingMsg(6.0, 0.0, 10.0), t(1.0));
     n->onGeolocation(droneMsg(12.375), t(1.0));
@@ -347,6 +349,20 @@ TEST_F(NodeTest, ClimbsToTwoMetresAboveEstimatedHead) {
 
     ASSERT_EQ(f.velocities.size(), 1U);
     EXPECT_NEAR(f.velocities[0].down, -0.1F, 1e-4);
+}
+
+TEST_F(NodeTest, ClimbFromRestIsLimitedByDefaultVerticalAccel) {
+    FakeState f;
+    auto n = make({{"altitude_follow_enabled", true}, {"vertical_deadband_m", 0.0},
+                   {"vertical_gain", 0.2}}, &f);
+    n->onCameraInfo(cameraInfo());
+    n->onTracking(trackingMsg(6.0, 0.0, 10.0), t(1.0));
+    n->onGeolocation(droneMsg(12.375), t(1.0));
+    n->tick(t(1.1));
+
+    // Wants 0.1 m/s up, but from rest one 0.1 s tick allows 0.25 m/s^2 * 0.1 s = 0.025 m/s.
+    ASSERT_EQ(f.velocities.size(), 1U);
+    EXPECT_NEAR(f.velocities[0].down, -0.025F, 1e-4);
 }
 
 TEST_F(NodeTest, OffCentreTargetTurnsInPlaceBeforeApproaching) {

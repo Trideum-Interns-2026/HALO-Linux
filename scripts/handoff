@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# Hand the airborne drone from the human pilot to the autopilot (Movement) and back.
+#
+#   handoff [--force] [launch args...]   engage: Movement with the pursuit settings, in this
+#                                        terminal. Ctrl+C here takes control back.
+#   handoff release                      take control back from any other terminal.
+#   handoff status                       is the autopilot engaged?
+#
+# Engage only once the pilot has the person in view: Movement takes control (offboard) at once
+# and scans in place when it cannot see the person. Taking control back stops Movement, which
+# asks PX4 for Hold; check the mode in QGroundControl, then switch to Position and fly by hand.
+# Engage refuses unless PX4 reports the vehicle airborne (/fmu/out/vehicle_land_detected, from
+# `simlinks`); --force skips that check. If the vehicle lands while engaged, Movement waits and
+# takes control again at the next takeoff: run `handoff release` after landing.
+# Extra launch args pass through, e.g. `handoff orbit:=true`. Never arms or takes off.
+#
+# Environment: HALO_HANDOFF_PIDFILE (default /tmp/halo-handoff.pid) records the engaged instance,
+# so release stops only that one. HALO_HANDOFF_DRY_RUN=1 prints the launch command (tests).
+set -Eeuo pipefail
+
+PIDFILE="${HALO_HANDOFF_PIDFILE:-/tmp/halo-handoff.pid}"
+PARAMS_NAME='pursuit.yaml'
+LANDED_TOPIC="${HALO_LANDED_TOPIC:-/fmu/out/vehicle_land_detected}"
+DEFAULT_PREFIX='/opt/ros2_ws/install/movement'
+
+usage() {
+    echo "usage: handoff [--force] [launch args...] | handoff release | handoff status"
+}
+
+# PID of the engaged handoff (its `ros2 launch`), or nothing. Checks the process is still ours,
+# so a stale pid file or a reused pid is never signalled.
+engaged_pid() {
+    [[ -f "$PIDFILE" ]] || return 0
+    local pid
+    pid="$(cat "$PIDFILE" 2>/dev/null || true)"
+    [[ "$pid" =~ ^[0-9]+$ ]] || return 0
+    if kill -0 "$pid" 2>/dev/null && \
+            tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q 'movement.launch.py'; then
+        echo "$pid"
+    fi
+}
+
+release() {
+    local pid
+    pid="$(engaged_pid)"
+    if [[ -z "$pid" ]]; then
+        rm -f "$PIDFILE"
+        echo "Autopilot is not engaged; nothing to release."
+        return 0
+    fi
+    # SIGINT: ros2 launch stops Movement, whose shutdown leaves offboard (asks PX4 for Hold).
+    kill -INT "$pid" 2>/dev/null || true
+    for _ in $(seq 1 100); do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            rm -f "$PIDFILE"
+            echo "Autopilot released: Movement stopped and asked PX4 for Hold."
+            echo "Check the flight mode in QGroundControl, then switch to Position and fly."
+            return 0
+        fi
+        sleep 0.1
+    done
+    echo "Movement did not stop within 10 s: switch flight mode in QGroundControl NOW." >&2
+    return 1
+}
+
+case "${1:-}" in
+    release) [[ $# -eq 1 ]] || { usage; exit 2; }; release; exit $? ;;
+    status)
+        [[ $# -eq 1 ]] || { usage; exit 2; }
+        if [[ -n "$(engaged_pid)" ]]; then echo "engaged"; else echo "released"; fi
+        exit 0 ;;
+    -h|--help) usage; exit 0 ;;
+esac
+force=false
+if [[ "${1:-}" == "--force" ]]; then
+    force=true
+    shift
+fi
+for arg in "$@"; do
+    [[ "$arg" == *:=* ]] || { usage; exit 2; }
+done
+
+launch_cmd() {
+    echo ros2 launch movement movement.launch.py altitude_follow_enabled:=true \
+        "params_file:=$1/share/movement/config/${PARAMS_NAME}" "${@:2}"
+}
+
+if [[ "${HALO_HANDOFF_DRY_RUN:-0}" == 1 ]]; then
+    prefix="$(ros2 pkg prefix movement 2>/dev/null || echo "$DEFAULT_PREFIX")"
+    launch_cmd "$prefix" "$@"
+    exit 0
+fi
+
+set +u
+source /opt/ros/jazzy/setup.bash
+[[ -f /opt/px4_ros2/install/setup.bash ]] && source /opt/px4_ros2/install/setup.bash
+[[ -f /opt/ros2_ws/install/setup.bash ]] && source /opt/ros2_ws/install/setup.bash
+set -u
+
+prefix="$(ros2 pkg prefix movement 2>/dev/null || true)"
+params="${prefix}/share/movement/config/${PARAMS_NAME}"
+[[ -n "$prefix" && -f "$params" ]] || {
+    echo "Pursuit settings not found: $params (build movement)." >&2; exit 1; }
+if [[ -n "$(engaged_pid)" ]]; then
+    echo "Autopilot is already engaged (handoff release to take it back)." >&2
+    exit 1
+fi
+
+# Fail closed: engage only when PX4 says airborne, so the autopilot can't grab the vehicle on the
+# ground or at the pilot's takeoff.
+landed="$(timeout 4 ros2 topic echo --once --field landed "$LANDED_TOPIC" \
+    px4_msgs/msg/VehicleLandDetected 2>/dev/null | head -1 || true)"
+if [[ "$landed" == "true" ]]; then
+    echo "Vehicle is on the ground. Take off and find the person first, then run handoff." >&2
+    exit 1
+elif [[ "$landed" != "false" ]]; then
+    if [[ "$force" != true ]]; then
+        echo "Cannot confirm the vehicle is airborne: no $LANDED_TOPIC (is simlinks running?)." >&2
+        echo "Check it is airborne, then run: handoff --force" >&2
+        exit 1
+    fi
+    echo "WARNING: --force: engaging without confirming the vehicle is airborne."
+fi
+
+echo "$$" > "$PIDFILE"   # exec keeps this pid, so release signals the launch below
+echo "AUTOPILOT ENGAGED: Movement is following the person."
+echo "Take control back: Ctrl+C here, or 'handoff release' in another terminal."
+exec ros2 launch movement movement.launch.py altitude_follow_enabled:=true \
+    "params_file:=${params}" "$@"

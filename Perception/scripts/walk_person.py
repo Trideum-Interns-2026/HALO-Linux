@@ -58,6 +58,272 @@ TICK_MS = 33
 RELEASE_DEBOUNCE_MS = 40
 
 
+class Heightmap:
+    """Ground height of a Gazebo heightmap at world (x, y). Pure: no Gazebo calls.
+
+    Same mapping as gz-common's ImageHeightmap (used by both rendering and physics): the image
+    spans size_x by size_y metres centred on origin, its top row is +y, and a pixel's height is
+    origin_z + value / max_value * size_z. Bilinear between pixels; clamped at the edges.
+    """
+
+    def __init__(self, heights, size, origin):
+        self.h = heights                    # rows of heights in metres (top row = +y)
+        self.rows, self.cols = len(heights), len(heights[0])
+        self.sx, self.sy = size[0], size[1]
+        self.ox, self.oy = origin[0], origin[1]
+
+    @classmethod
+    def from_image(cls, path, size, origin):
+        from PIL import Image
+        img = Image.open(path)
+        max_value = 65535.0 if img.mode.startswith("I") else 255.0
+        if img.mode not in ("I", "I;16", "L"):
+            img = img.convert("L")
+        w, h = img.size
+        px = list(getattr(img, "get_flattened_data", img.getdata)())
+        heights = [[origin[2] + px[r * w + c] / max_value * size[2] for c in range(w)]
+                   for r in range(h)]
+        return cls(heights, size, origin)
+
+    def ground_z(self, x, y, _ref_z=None):
+        col = (x - self.ox) / self.sx * (self.cols - 1) + (self.cols - 1) / 2
+        row = (self.oy - y) / self.sy * (self.rows - 1) + (self.rows - 1) / 2
+        col = min(max(col, 0.0), self.cols - 1.0)
+        row = min(max(row, 0.0), self.rows - 1.0)
+        c0, r0 = int(col), int(row)
+        c1, r1 = min(c0 + 1, self.cols - 1), min(r0 + 1, self.rows - 1)
+        fc, fr = col - c0, row - r0
+        top = self.h[r0][c0] * (1 - fc) + self.h[r0][c1] * fc
+        bottom = self.h[r1][c0] * (1 - fc) + self.h[r1][c1] * fc
+        return top * (1 - fr) + bottom * fr
+
+
+class FlatGround:
+    def ground_z(self, _x, _y, _ref_z=None):
+        return 0.0
+
+
+MESH_CELL_M = 2.0       # grid cell for finding the triangles under a point
+MAX_STEP_UP_M = 0.6     # highest step (curb, stair) he climbs; anything higher is a wall/roof
+
+
+class MeshGround:
+    """Ground under a walker on static triangle meshes (e.g. the Big Spring Park map). Pure.
+
+    A vertical line at (x, y) can cross several surfaces: street, tree canopy, a roof. The ground
+    is the highest surface at most MAX_STEP_UP_M above where he stands now (ref_z), so he climbs
+    curbs and slopes but not walls; if every surface there is higher (he walked into a building's
+    footprint) or there is none (a gap), he keeps his height. With no ref_z yet (spawning), the
+    lowest surface.
+    """
+
+    def __init__(self, triangles):
+        import numpy as np
+        self.np = np
+        tris = np.asarray(triangles, dtype=float).reshape(-1, 3, 3)
+        self.tris = tris
+        lo = np.floor(tris[:, :, :2].min(axis=1) / MESH_CELL_M).astype(np.int64)
+        hi = np.floor(tris[:, :, :2].max(axis=1) / MESH_CELL_M).astype(np.int64)
+        keys, owners = [], []
+        single = (lo == hi).all(axis=1)
+        keys.append(self._key(lo[single, 0], lo[single, 1]))
+        owners.append(np.nonzero(single)[0])
+        for i in np.nonzero(~single)[0]:           # triangles spanning several cells
+            cx, cy = np.meshgrid(np.arange(lo[i, 0], hi[i, 0] + 1),
+                                 np.arange(lo[i, 1], hi[i, 1] + 1))
+            keys.append(self._key(cx.ravel(), cy.ravel()))
+            owners.append(np.full(cx.size, i))
+        keys, owners = np.concatenate(keys), np.concatenate(owners)
+        order = np.argsort(keys, kind="stable")
+        self.keys, self.owners = keys[order], owners[order]
+
+    @staticmethod
+    def _key(cx, cy):
+        return (cx + (1 << 20)) * (1 << 21) + (cy + (1 << 20))
+
+    def surfaces(self, x, y):
+        """Heights of every surface crossing the vertical line at (x, y), ascending."""
+        np = self.np
+        cx, cy = int(math.floor(x / MESH_CELL_M)), int(math.floor(y / MESH_CELL_M))
+        key = self._key(cx, cy)
+        a, b = np.searchsorted(self.keys, [key, key + 1])
+        if a == b:
+            return []
+        t = self.tris[self.owners[a:b]]
+        p0 = t[:, 0]
+        e1, e2 = t[:, 1] - p0, t[:, 2] - p0
+        dx, dy = x - p0[:, 0], y - p0[:, 1]
+        det = e1[:, 0] * e2[:, 1] - e2[:, 0] * e1[:, 1]
+        ok = np.abs(det) > 1e-12                   # skip vertical triangles (walls)
+        det = np.where(ok, det, 1.0)
+        u = (dx * e2[:, 1] - e2[:, 0] * dy) / det
+        v = (e1[:, 0] * dy - dx * e1[:, 1]) / det
+        eps = 1e-9
+        inside = ok & (u >= -eps) & (v >= -eps) & (u + v <= 1 + eps)
+        z = p0[:, 2] + u * e1[:, 2] + v * e2[:, 2]
+        return sorted(float(h) for h in z[inside])
+
+    def ground_z(self, x, y, ref_z=None):
+        hits = self.surfaces(x, y)
+        if ref_z is None:
+            if not hits:
+                return 0.0
+            ref_z = hits[0]   # spawning: start from the lowest surface, then step onto its top
+        reachable = [h for h in hits if h <= ref_z + MAX_STEP_UP_M]
+        return reachable[-1] if reachable else ref_z
+
+
+def parse_obj(path):
+    """Triangles [[(x, y, z) * 3], ...] of a Wavefront .obj (polygons fanned, -ve indices ok)."""
+    verts, tris = [], []
+    with open(path) as f:
+        for line in f:
+            if line.startswith("v "):
+                parts = line.split()
+                verts.append((float(parts[1]), float(parts[2]), float(parts[3])))
+            elif line.startswith("f "):
+                idx = []
+                for tok in line.split()[1:]:
+                    i = int(tok.split("/")[0])
+                    idx.append(i - 1 if i > 0 else len(verts) + i)
+                for k in range(1, len(idx) - 1):
+                    tris.append((verts[idx[0]], verts[idx[k]], verts[idx[k + 1]]))
+    return tris
+
+
+def pose_tuple(pose):
+    """(position, quaternion w x y z) of a gz.msgs.Pose; an unset orientation is identity."""
+    p = (pose.position.x, pose.position.y, pose.position.z)
+    q = (pose.orientation.w, pose.orientation.x, pose.orientation.y, pose.orientation.z)
+    return p, (q if any(q) else (1.0, 0.0, 0.0, 0.0))
+
+
+def quat_mul(a, b):
+    aw, ax, ay, az = a
+    bw, bx, by, bz = b
+    return (aw * bw - ax * bx - ay * by - az * bz, aw * bx + ax * bw + ay * bz - az * by,
+            aw * by - ax * bz + ay * bw + az * bx, aw * bz + ax * by - ay * bx + az * bw)
+
+
+def quat_rotate(q, v):
+    w, x, y, z = quat_mul(quat_mul(q, (0.0, *v)), (q[0], -q[1], -q[2], -q[3]))
+    return (x, y, z)
+
+
+def compose(parent, child):
+    """World pose of child given in parent's frame: parent * child."""
+    (pp, pq), (cp, cq) = parent, child
+    r = quat_rotate(pq, cp)
+    return (pp[0] + r[0], pp[1] + r[1], pp[2] + r[2]), quat_mul(pq, cq)
+
+
+def resolve_uri(uri, search_dirs):
+    """A mesh uri from the scene as a file path, or None: file://, absolute, or model://."""
+    path = uri.replace("file://", "", 1)
+    if path.startswith("model://"):
+        rest = path[len("model://"):]
+        for d in search_dirs:
+            if d and os.path.isfile(os.path.join(d, rest)):
+                return os.path.join(d, rest)
+        return None
+    return path if os.path.isfile(path) else None
+
+
+def static_obj_meshes(scene, search_dirs):
+    """(path, world pose, scale) of every .obj visual on a static model in a gz.msgs.Scene."""
+    found = []
+    stack = [(m, ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0))) for m in scene.model]
+    while stack:
+        model, parent = stack.pop()
+        world = compose(parent, pose_tuple(model.pose))
+        stack.extend((m, world) for m in model.model)
+        if not model.is_static:
+            continue
+        for link in model.link:
+            link_pose = compose(world, pose_tuple(link.pose))
+            for vis in link.visual:
+                mesh = vis.geometry.mesh
+                if not vis.geometry.HasField("mesh") or not mesh.filename.endswith(".obj"):
+                    continue
+                path = resolve_uri(mesh.filename, search_dirs)
+                if path is None:
+                    print(f"Map mesh {mesh.filename} not found; its ground is ignored.")
+                    continue
+                scale = (mesh.scale.x or 1.0, mesh.scale.y or 1.0, mesh.scale.z or 1.0)
+                found.append((path, compose(link_pose, pose_tuple(vis.pose)), scale))
+    return found
+
+
+def mesh_triangles_in_world(path, pose, scale):
+    return transform_triangles(parse_obj(path), pose, scale)
+
+
+def transform_triangles(triangles, pose, scale):
+    """Triangles scaled, then placed at pose (position, quaternion w x y z)."""
+    tris = []
+    for tri in triangles:
+        out = []
+        for v in tri:
+            p = quat_rotate(pose[1], (v[0] * scale[0], v[1] * scale[1], v[2] * scale[2]))
+            out.append((p[0] + pose[0][0], p[1] + pose[0][1], p[2] + pose[0][2]))
+        tris.append(out)
+    return tris
+
+
+def mesh_search_dirs():
+    repo = os.path.normpath(os.path.join(HERE, "..", ".."))
+    dirs = os.environ.get("GZ_SIM_RESOURCE_PATH", "").split(":")
+    return dirs + [os.path.join(repo, "Worlds"), os.path.join(repo, "Simulation", "models")]
+
+
+def find_heightmap_geom(scene):
+    """The first heightmap geometry in a gz.msgs.Scene (models nest), or None."""
+    stack = list(scene.model)
+    while stack:
+        model = stack.pop()
+        stack.extend(model.model)
+        for link in model.link:
+            for item in list(link.visual) + list(link.collision):
+                geom = item.geometry
+                if geom.HasField("heightmap") and geom.heightmap.filename:
+                    return geom.heightmap
+    return None
+
+
+def load_terrain(world):
+    """The running world's ground, from its scene info: its heightmap, else its static .obj map
+    meshes, else flat ground (z = 0)."""
+    try:
+        from gz.transport13 import Node
+        from gz.msgs10.empty_pb2 import Empty
+        from gz.msgs10.scene_pb2 import Scene
+        ok, scene = Node().request(f"/world/{world}/scene/info", Empty(), Empty, Scene, 5000)
+    except ImportError:
+        ok, scene = False, None
+    if not ok:
+        print("Could not read the world's scene; assuming flat ground at z = 0.")
+        return FlatGround()
+    geom = find_heightmap_geom(scene)
+    if geom is None:
+        meshes = static_obj_meshes(scene, mesh_search_dirs())
+        if not meshes:
+            return FlatGround()  # no terrain: flat world
+        print(f"Loading the ground of {len(meshes)} map meshes (once, may take a minute)...")
+        tris = []
+        for path, pose, scale in meshes:
+            tris.extend(mesh_triangles_in_world(path, pose, scale))
+        print(f"Following map meshes: {len(tris)} triangles.")
+        return MeshGround(tris)
+    path = geom.filename.replace("file://", "", 1)
+    if not os.path.isfile(path):
+        print(f"Heightmap image {path} not found; assuming flat ground at z = 0.")
+        return FlatGround()
+    size = (geom.size.x, geom.size.y, geom.size.z)
+    origin = (geom.origin.x, geom.origin.y, geom.origin.z)
+    print(f"Following terrain: {os.path.basename(path)}, {size[0]:.0f} x {size[1]:.0f} m.")
+    return Heightmap.from_image(path, size, origin)
+
+
 def find_world():
     if os.environ.get("WORLD"):
         return os.environ["WORLD"]
@@ -191,9 +457,46 @@ class Link:
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def hip_motion(anims, root_height, anim, t):
+    """The clip's hip motion at time t: (forward, left, up) offset in m and rotation
+    [w, x, y, z], both in his own frame (x = forward). Gazebo ignores the hips' animated
+    position and rotation once the plugin positions him, so they're sent along: walking bob and
+    sway, crouches, jumps, flips. Up is relative to the spawn height. Pure."""
+    a = anims[anim]
+    ts = a.get("root_t")
+    if not ts:
+        return 0.0, 0.0, 0.0, [1.0, 0.0, 0.0, 0.0]
+    i = bisect.bisect_right(ts, t)
+    lo, hi = max(i - 1, 0), min(i, len(ts) - 1)
+    f = 0.0 if lo == hi else (t - ts[lo]) / ((ts[hi] - ts[lo]) or 1)
+
+    def lerp(key, default):
+        return (a[key][lo] + f * (a[key][hi] - a[key][lo])) if key in a else default
+
+    quats = a.get("root_q", [[1, 0, 0, 0]] * len(ts))
+    q = [quats[lo][k] + f * (quats[hi][k] - quats[lo][k]) for k in range(4)]  # same hemisphere
+    n = math.sqrt(sum(v * v for v in q)) or 1
+    return (lerp("root_x", 0.0), lerp("root_y", 0.0), lerp("root_z", root_height) - root_height,
+            [v / n for v in q])
+
+
+def actor_pose(anims, root_height, anim, t, x, y, face):
+    """What the actor plugin needs for him standing at (x, y) facing `face` (0 = +X), `t` seconds
+    into `anim`: (hips x, hips y, up offset on the ground, hips quaternion w x y z). Pure; the
+    keyboard walker and scripted missions both use it."""
+    fwd, left, up, (qw, qx, qy, qz) = hip_motion(anims, root_height, anim, t)
+    c, s = math.cos(face), math.sin(face)
+    # His facing (a yaw) composed with the clip's hip rotation: q_face * q.
+    hw, hz = math.cos(face / 2), math.sin(face / 2)
+    q = (hw * qw - hz * qz, hw * qx - hz * qy, hw * qy + hz * qx, hw * qz + hz * qw)
+    return x + c * fwd - s * left, y + s * fwd + c * left, up, q
+
+
 class Walker:
-    def __init__(self, root, link, meta, x, y, face):
+    def __init__(self, root, link, meta, x, y, face, terrain):
         self.root, self.link = root, link
+        self.terrain = terrain
+        self.ground_ref = None   # ground under him last tick, so he steps up curbs, not walls
         self.anims = meta["animations"]
         self.root_height = meta.get("root_height_m", 1.0)
         self.x, self.y, self.face = x, y, face   # face: 0 = looking along +X
@@ -307,35 +610,16 @@ class Walker:
             self.link.flush()
         self.root.after(TICK_MS, self.tick)
 
-    def hip_motion(self):
-        """The clip's hip motion at time t: (forward, left, up) offset in m
-        and rotation [w, x, y, z], both in his own frame (x = forward).
-        Gazebo ignores the hips' animated position and rotation once the
-        plugin positions him, so they're sent along: walking bob and sway,
-        crouches, jumps, flips. Up is relative to the spawn height."""
-        a = self.anims[self.anim]
-        ts = a.get("root_t")
-        if not ts:
-            return 0.0, 0.0, 0.0, [1.0, 0.0, 0.0, 0.0]
-        i = bisect.bisect_right(ts, self.t)
-        lo, hi = max(i - 1, 0), min(i, len(ts) - 1)
-        f = 0.0 if lo == hi else (self.t - ts[lo]) / ((ts[hi] - ts[lo]) or 1)
-        lerp = lambda key, d: (a[key][lo] + f * (a[key][hi] - a[key][lo])) if key in a else d
-        q0, q1 = a.get("root_q", [[1, 0, 0, 0]] * len(ts))[lo], a.get("root_q", [[1, 0, 0, 0]] * len(ts))[hi]
-        q = [q0[k] + f * (q1[k] - q0[k]) for k in range(4)]  # neighbours share a hemisphere
-        n = math.sqrt(sum(v * v for v in q)) or 1
-        return lerp("root_x", 0.0), lerp("root_y", 0.0), lerp("root_z", self.root_height) - self.root_height, [v / n for v in q]
-
     def send(self):
-        fwd, left, up, (qw, qx, qy, qz) = self.hip_motion()
-        c, s = math.cos(self.face), math.sin(self.face)
-        # His facing (a yaw) composed with the clip's hip rotation: q_face * q.
-        hw, hz = math.cos(self.face / 2), math.sin(self.face / 2)
-        q = (hw * qw - hz * qz, hw * qx - hz * qy, hw * qy + hz * qx, hw * qz + hz * qw)
-        self.link.send(self.x + c * fwd - s * left, self.y + s * fwd + c * left, up,
-                       self.face, q, self.anim, self.t)
+        hx, hy, up, q = actor_pose(self.anims, self.root_height, self.anim, self.t,
+                                   self.x, self.y, self.face)
+        # z is an offset on the spawn height, which assumes ground at z = 0: add the terrain.
+        ground = self.terrain.ground_z(hx, hy, self.ground_ref)
+        self.ground_ref = ground
+        self.link.send(hx, hy, up + ground, self.face, q, self.anim, self.t)
         self.status.config(text=(
-            f"x={self.x:7.2f}  y={self.y:7.2f}  facing={math.degrees(self.face) % 360:5.1f}°  "
+            f"x={self.x:7.2f}  y={self.y:7.2f}  ground={ground:5.2f}  "
+            f"facing={math.degrees(self.face) % 360:5.1f}°  "
             f"{'dancing' if self.dancing else self.anim}\nvia {self.link.mode}"))
 
 
@@ -347,6 +631,7 @@ def main():
     meta = load_meta()
     ensure_plugin()
     world = find_world()
+    terrain = load_terrain(world)
     link = Link()
     found = link.existing()
     if found:
@@ -358,7 +643,7 @@ def main():
         spawn(world, meta, x, y)
     print("Drive him from the 'Walk person' window.")
     root = tk.Tk()
-    Walker(root, link, meta, x, y, face)
+    Walker(root, link, meta, x, y, face, terrain)
     root.mainloop()
 
 

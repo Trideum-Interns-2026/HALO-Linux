@@ -19,11 +19,15 @@ constexpr double kMaxYawRateDegS = 45.0;
 constexpr double kDefaultSearchYawRateDegS = 25.0;
 constexpr double kTargetCenterDeadband = 0.03;
 constexpr double kDistanceHoldDeadbandM = 0.3;
+// Latency allowed for before braking starts (perception + tracking + command path), used to cap
+// the approach speed so the drone can stop before min_distance_m (see stoppingSpeedCap).
+constexpr double kStopReactionS = 0.5;
 
 // Controller gains.
 constexpr double kForwardGain = 0.35;        // m/s per metre of distance error
 // Hard caps. Parameters can tighten these but never loosen them.
-constexpr double kForwardSpeedCeilingMps = 2.0;
+// 8 m/s lets config/pursuit.yaml chase a running person (~6 m/s); the default stays 0.7 m/s.
+constexpr double kForwardSpeedCeilingMps = 8.0;
 constexpr double kYawRateCeilingDegS = 90.0;
 constexpr double kMinDistanceFloorM = 2.0;
 constexpr double kMaxDistanceCeilingM = 30.0;
@@ -208,6 +212,28 @@ struct CameraGeometry {
 
 // Target in view: turn in place until the target is centred, then approach or retreat to the
 // safe distance. A deadband avoids chasing pixel and range noise around the hold point.
+// Fastest approach speed from which the drone can still stop before min_distance_m: it keeps
+// closing at v for kStopReactionS (perception, tracking and command latency), then brakes at
+// max_forward_accel_m_s2, so v * t + v^2 / (2 a) <= distance - min_distance. With no
+// acceleration limit set (0, the default) the limiter does not model braking: max_forward_m_s.
+[[nodiscard]] inline double stoppingSpeedCap(double distance_m, const FollowParams& p) {
+    const double a = p.max_forward_accel_m_s2;
+    if (!(a > 0.0) || !isFinite(distance_m)) {
+        return p.max_forward_m_s;
+    }
+    const double room_m = std::max(0.0, distance_m - p.min_distance_m);
+    const double t = kStopReactionS;
+    const double v = a * (-t + std::sqrt(t * t + 2.0 * room_m / a));
+    return std::min(p.max_forward_m_s, v);
+}
+
+// Approach (positive forward) speed capped so the drone can stop short of min_distance_m.
+[[nodiscard]] inline double capApproach(double forward_m_s, double distance_m,
+                                        const FollowParams& p) {
+    return forward_m_s > 0.0 ? std::min(forward_m_s, stoppingSpeedCap(distance_m, p))
+                             : forward_m_s;
+}
+
 [[nodiscard]] inline VelocityCommand computeFollowCommand(
     double target_x_px, std::optional<double> distance_m, const CameraGeometry& camera,
     const FollowParams& p) {
@@ -223,8 +249,9 @@ struct CameraGeometry {
         const double d = clamp(*distance_m, p.min_distance_m, p.max_distance_m);
         const double distance_error = d - p.safe_distance_m;  // + = too far = move forward
         if (std::abs(distance_error) > kDistanceHoldDeadbandM) {
-            cmd.forward_m_s = clamp(distance_error * p.forward_gain, -p.max_forward_m_s,
-                                    p.max_forward_m_s);
+            cmd.forward_m_s = capApproach(
+                clamp(distance_error * p.forward_gain, -p.max_forward_m_s, p.max_forward_m_s),
+                d, p);
         }
     }
     return cmd;
@@ -295,8 +322,9 @@ struct CameraGeometry {
         return cmd;
     }
     const double d = clamp(*distance_m, p.min_distance_m, p.max_distance_m);
-    cmd.forward_m_s = clamp((d - p.safe_distance_m) * p.forward_gain, -p.max_forward_m_s,
-                            p.max_forward_m_s);
+    cmd.forward_m_s = capApproach(clamp((d - p.safe_distance_m) * p.forward_gain,
+                                        -p.max_forward_m_s, p.max_forward_m_s),
+                                  d, p);
     // Moving right circles the person counter-clockwise (seen from above); clockwise is left.
     const double direction = o.clockwise ? -1.0 : 1.0;
     cmd.right_m_s = clamp(direction * orbitSpeed(p.safe_distance_m, o), -kOrbitSpeedCeilingMps,

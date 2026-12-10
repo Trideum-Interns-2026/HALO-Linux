@@ -1,0 +1,33 @@
+# Pursuit settings for SITL missions where the person walks (~1.8 m/s) or runs (~5.9 m/s).
+# Loaded by `handoff` (scripts/handoff). SITL only: not tuned or certified for real hardware.
+#
+# Forward speed = forward_gain * (distance - safe_distance_m), with distance clamped to
+# max_distance_m, and capped so the drone can always stop before min_distance_m: it allows
+# 0.5 s of latency, then brakes at max_forward_accel_m_s2 (stoppingSpeedCap in follow_logic.hpp).
+# Keeping pace with a 5.9 m/s runner therefore needs 4 + 5.9 * 0.5 + 5.9^2 / 4 = 15.7 m of
+# range: the drone trails a sprinting person by about 16 m, and closes to 6 m when they stop.
+#
+# Altitude follow (on in handoff) holds 2 m above the person's head, measured from the person's
+# ground, not the drone's: on a downhill chase the drone's own clearance shrinks by the slope
+# times the ~16 m lag. Keep the chase on gentle ground.
+/**:
+  ros__parameters:
+    max_forward_m_s: 6.5          # hard ceiling in code: 8 m/s
+    forward_gain: 0.8
+    max_distance_m: 20.0          # hard ceiling in code: 30 m
+    yaw_gain: 0.8
+    max_yaw_rate_deg_s: 60.0      # hard ceiling in code: 90 deg/s
+    max_forward_accel_m_s2: 2.0   # also the braking rate the stopping cap assumes
+    max_strafe_accel_m_s2: 1.0
+    max_yaw_accel_deg_s2: 60.0
+    command_smoothing_s: 0.1
+    max_vertical_speed_m_s: 0.5   # hard ceiling in code: 0.5 m/s (terrain rises up to ~8 m)
+    max_vertical_accel_m_s2: 0.5
+    # Ignore person estimates whose 3-sigma error on any ECEF axis exceeds this. Generous on
+    # purpose (a 16 m range estimate plus GPS is a few metres): it rejects only wild estimates.
+    # Tighten it from what `ros2 topic echo /tracking/position` shows in flight.
+    max_target_error_m: 25.0
+    # On target loss: sweep +-60 deg around the last known direction for 12 s, then scan in place.
+    last_known_search_s: 12.0
+    last_known_sweep_deg: 60.0
+    last_known_rate_deg_s: 20.0

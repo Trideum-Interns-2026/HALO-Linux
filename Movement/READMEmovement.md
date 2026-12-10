@@ -128,7 +128,7 @@ No topics are published.
 | `camera_info_topic` | `/camera/front/camera_info` | intrinsics input |
 | `safe_distance_m` | `6.0` | distance to hold from the person |
 | `min_distance_m` / `max_distance_m` | `4.0` / `9.0` | clamp applied to the measured distance (hard caps 2 / 30) |
-| `max_forward_m_s` | `0.7` | forward speed limit (hard cap 2.0) |
+| `max_forward_m_s` | `0.7` | forward speed limit (hard cap 8.0) |
 | `max_yaw_rate_deg_s` | `45.0` | yaw rate limit (hard cap 90) |
 | `target_timeout_ms` | `800` | a tracking or geolocation message older than this counts as lost |
 | `search_yaw_rate_deg_s` | `25.0` | yaw rate while scanning in place |
@@ -165,6 +165,34 @@ airborne. The workspace SITL `movement` alias enables bounded altitude follow, w
 and hardware default to altitude hold. Tracking uses the matching 15-degree downward camera mount
 in the workspace SITL setup. Without fresh tracking and geolocation it runs the target-lost search
 and holds altitude.
+
+### Handoff (pilot to autopilot and back)
+
+```
+handoff                 # engage: Movement with config/pursuit.yaml + altitude follow, in this terminal
+handoff --force         # engage without the airborne check (only if /fmu topics are unavailable)
+handoff release         # from any terminal: stop that Movement, which asks PX4 for Hold (Ctrl+C in
+                        # the handoff terminal does the same); check the mode in QGroundControl,
+                        # then switch to Position and fly by hand
+handoff status          # engaged / released
+```
+
+`scripts/handoff` engages only when PX4 reports the vehicle airborne
+(`/fmu/out/vehicle_land_detected` says `landed: false`, from `simlinks`); if it cannot tell, it
+refuses unless given `--force`. `release` stops only the Movement that `handoff` started (pid in
+`/tmp/halo-handoff.pid`). If the vehicle lands while engaged, Movement waits and takes control
+again at the next takeoff, so run `handoff release` after landing. Engage only with the person in
+view: Movement takes offboard at once and scans in place if it cannot see them.
+
+`config/pursuit.yaml` (SITL only) lets the drone chase a running person: up to 6.5 m/s forward
+(the hard ceiling in code is 8 m/s), `forward_gain` 0.8, `max_distance_m` 20, and a 25 m
+`max_target_error_m` gate. Whenever an acceleration limit is set, the approach speed is also
+capped so the drone can stop before `min_distance_m` after 0.5 s of latency
+(`stoppingSpeedCap`), so it trails a 5.9 m/s runner by about 16 m and closes to 6 m when they
+stop. The follow law still stops forward motion while the person is more than 3% off centre, so a
+runner who turns sharply makes the drone pause to turn. Altitude follow is relative to the
+person's ground, so on a downhill chase the drone's own clearance shrinks. The code defaults
+(0.7 m/s, no acceleration limit) are unchanged.
 
 ## Test
 

@@ -71,7 +71,7 @@ the owner before creating a package.
 | `Perception/`, `perception_msgs/` | Perception service: node package + interface package |
 | `UI/`, `GroundstationAPI/` | UI service: `ui` bridge node (ROS to HTTP, Python) + FastAPI web endpoint and dashboard (plain pip, tested in `ui-tests.yml`) |
 | `Movement/` | Movement service (C++, ament_cmake): follow control math, MAVSDK adapter, node, tests |
-| `scripts/` | `fly` (start sim), `sim_links`, `sim_stack` (whole stack up/down), `sim_check`, `sitl_vehicle`, `halo_test` (all tests), `move`, `spark/verify.sh`, `tests/` |
+| `scripts/` | `fly` (start sim), `sim_links`, `sim_stack` (whole stack up/down), `sim_check`, `sitl_vehicle`, `halo_test` (all tests), `handoff`, `bigspring_mission.py` (demo mission), `move`, `spark/verify.sh`, `tests/` |
 | `infra/triton/` | Shared Triton Inference Server: compose file, `build_engine.sh`, `model_repository/yolo_person/config.pbtxt` |
 | `Worlds/huntsville/` | Custom Gazebo world (downtown Huntsville) |
 | `.devcontainer/` | Dev container profiles: default (WSL2) and `spark/` (DGX Spark) + `post-create.sh` |
@@ -112,7 +112,9 @@ fly                       # terminal 1: PX4 SITL + Gazebo (waits until /world/de
 HEADLESS=1 fly            # same, no Gazebo window
 perceive                  # terminal 2: camera bridge + YOLO detector (ros2 launch perception perception.launch.py)
 movement                  # movement service (ros2 launch movement movement.launch.py); needs an armed, airborne vehicle
+handoff [release|status]  # pilot -> autopilot: movement with config/pursuit.yaml (only if PX4 says airborne; --force skips); release -> Hold
 sim_check [--gui|--watch]   # one command: whole stack in the sim, arms and flies it, PASS/FAIL table, tears down (SITL only)
+bigspring_mission [--headless|--plan]   # Big Spring Park demo: own sim, scripted pilot and person, search, handover to Movement, pursuit, return, land (SITL only)
 simlinks                  # sim-only: GPS bridge -> /gps/fix + uXRCE-DDS agent (/fmu/...); run next to fly
 sitl_vehicle arm|takeoff [m]|land|disarm|status|position|link   # SITL only; human (/arm) or sim-operator; uses PX4 port 14580, runs alongside movement
 spawn_person [x] [y] [yaw]   # test target, default 5 0 0 (5 m ahead, facing the drone)
@@ -260,7 +262,7 @@ HITL and on real hardware. Write it so that switch is a configuration change, no
   target, or lost connection (see `OffboardGuard` in `move.cpp`; `Movement/` leaves offboard via `MovementNode::shutdown`).
   Exception, by Lisa's design: `Movement/` scans for a lost target (`search_timeout_s`, default 0 = until found) instead of stopping at once; set a timeout to hand back to Hold. It always leaves offboard on exit.
 - NEVER arm, take off, or command motion automatically unless that program's documented purpose is
-  to do so (today only `scripts/sitl_vehicle` and `scripts/sim_check`, run by a human or by the sim-operator in the sim, local endpoints only, takeoff <= 10 m). Programs assume a human armed the vehicle.
+  to do so (today only `scripts/sitl_vehicle`, `scripts/sim_check` and `scripts/bigspring_mission.py`, run by a human or by the sim-operator in the sim, local endpoints only, takeoff <= 10 m; the Big Spring Park mission takes off to 20 m and flies up to 22 m, on routes checked against that map). Programs assume a human armed the vehicle.
 - An agent MUST NOT run anything against a real vehicle or flight controller, or change code paths
   meant for one, without explicit instruction from a human in the current task.
 
