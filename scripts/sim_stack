@@ -66,10 +66,12 @@ cmd_up() {
     if (( gui )); then
         DISPLAY="${DISPLAY:-:0}"; export DISPLAY
         xdpyinfo > /dev/null 2>&1 || { echo "no X display on $DISPLAY" >&2; exit 1; }
-        start fly vglrun -d egl "$REPO/scripts/fly"
+        start fly vglrun -d egl "$REPO/scripts/fly" -d
     else
-        HEADLESS=1 start fly "$REPO/scripts/fly"
+        HEADLESS=1 start fly "$REPO/scripts/fly" -d
     fi
+    # -d: PX4 daemon mode, no pxh shell. Without a terminal that shell prints its prompt in a
+    # loop (over 1 GB of fly.log in 2 min) and starves the sim; sim_check passes it too.
 
     until gz service -l 2> /dev/null | grep -q '/create$'; do
         sleep 2; waited=$((waited + 2))

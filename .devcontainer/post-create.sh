@@ -28,6 +28,10 @@ ln -sfn /workspace/Geolocation/scripts/geolocation /usr/local/bin/geolocation
 git config --global --get-all safe.directory | grep -qx /workspace || \
     git config --global --add safe.directory /workspace
 
+# Worlds/my_map meshes are in Git LFS; without this a clone holds only small pointer files.
+(cd /workspace && git lfs install --local && GIT_TERMINAL_PROMPT=0 git lfs pull) \
+    || echo "WARNING: could not fetch Git LFS files; run 'git lfs pull' before flying Big Spring Park"
+
 # Make `fly`, ROS 2, PX4 messages, and the workspace overlay available in
 # every new terminal VS Code opens.
 #

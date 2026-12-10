@@ -25,6 +25,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ros-jazzy-rqt-image-view \
     ros-jazzy-ros-gz-bridge \
     curl \
+    git-lfs \
     && rm -rf /var/lib/apt/lists/*
 
 # MAVSDK C++ SDK — installed as a prebuilt .deb so Movement/ and Src/move.cpp can be built
