@@ -1097,3 +1097,130 @@ TEST_F(NodeTest, OptInSearchTimeoutHandsBackToHoldAndWaitsForTheTarget) {
     EXPECT_EQ(f.offboard_starts, 2);           // target seen: follow again
     EXPECT_GT(f.velocities.size(), sent);
 }
+
+// ---------- approach while turning (approach_offset_limit) ----------
+
+TEST_F(NodeTest, ApproachOffsetLimitDefaultsToZero) {
+    EXPECT_DOUBLE_EQ(node->get_parameter("approach_offset_limit").as_double(), 0.0);
+}
+
+TEST_F(NodeTest, ApproachOffsetLimitLetsTheDroneCloseWhileTurning) {
+    FakeState f;
+    auto n = make({{"approach_offset_limit", 0.5}}, &f);
+    n->onCameraInfo(cameraInfo());
+    personAtPixel(*n, 1200.0, 7.0, t(1.0));  // offset 0.25, 1 m too far
+    n->tick(t(1.1));
+    ASSERT_EQ(f.velocities.size(), 1U);
+    EXPECT_NEAR(f.velocities[0].forward, 0.5F * 0.35F, 1e-3);
+    EXPECT_GT(f.velocities[0].yaw, 0.0F);
+    EXPECT_FLOAT_EQ(f.velocities[0].right, 0.0F);
+
+    // Same target with the default: turns in place.
+    node->onCameraInfo(cameraInfo());
+    personAtPixel(*node, 1200.0, 7.0, t(1.0));
+    node->tick(t(1.1));
+    ASSERT_EQ(fake.velocities.size(), 1U);
+    EXPECT_FLOAT_EQ(fake.velocities[0].forward, 0.0F);
+    EXPECT_GT(fake.velocities[0].yaw, 0.0F);
+}
+
+TEST_F(NodeTest, ApproachOffsetLimitStillStopsForwardBeyondTheLimit) {
+    FakeState f;
+    auto n = make({{"approach_offset_limit", 0.5}}, &f);
+    n->onCameraInfo(cameraInfo());
+    personAtPixel(*n, 1536.0, 7.0, t(1.0));  // offset 0.6, beyond the limit
+    n->tick(t(1.1));
+    ASSERT_EQ(f.velocities.size(), 1U);
+    EXPECT_FLOAT_EQ(f.velocities[0].forward, 0.0F);
+    EXPECT_GT(f.velocities[0].yaw, 0.0F);
+}
+
+TEST_F(NodeTest, ApproachOffsetLimitIsClampedToItsCeiling) {
+    FakeState f;
+    auto n = make({{"approach_offset_limit", 99.0}}, &f);
+    n->onCameraInfo(cameraInfo());
+    personAtPixel(*n, 1920.0, 7.0, t(1.0));  // frame edge: share 0 even at the ceiling of 1
+    n->tick(t(1.1));
+    ASSERT_EQ(f.velocities.size(), 1U);
+    EXPECT_NEAR(f.velocities[0].forward, 0.0F, 1e-3);
+    EXPECT_LE(f.velocities[0].forward, 0.7F);
+}
+
+TEST_F(NodeTest, LosingTheTargetWithApproachWhileTurningStillScansInPlace) {
+    FakeState f;
+    auto n = make({{"approach_offset_limit", 0.5}}, &f);
+    n->onCameraInfo(cameraInfo());
+    personAtPixel(*n, 1200.0, 7.0, t(1.0));
+    n->tick(t(1.1));
+    ASSERT_GT(f.velocities.back().forward, 0.0F);
+    n->tick(t(2.0));  // 1.0 s old: stale
+    EXPECT_TRUE(n->searching());
+    EXPECT_FLOAT_EQ(f.velocities.back().forward, 0.0F);
+    EXPECT_FLOAT_EQ(f.velocities.back().right, 0.0F);
+    EXPECT_NEAR(f.velocities.back().yaw, 25.0F, 1e-5);
+}
+
+TEST_F(NodeTest, LostLinkWithApproachWhileTurningSendsNothingAndRestartsOffboard) {
+    FakeState f;
+    auto n = make({{"approach_offset_limit", 0.5}}, &f);
+    n->onCameraInfo(cameraInfo());
+    personAtPixel(*n, 1200.0, 7.0, t(1.0));
+    n->tick(t(1.1));
+    const size_t sent = f.velocities.size();
+    f.state = std::nullopt;  // connection lost
+    personAtPixel(*n, 1200.0, 7.0, t(1.2));
+    n->tick(t(1.3));
+    EXPECT_EQ(f.velocities.size(), sent);
+    f.state = flying();
+    personAtPixel(*n, 1200.0, 7.0, t(1.4));
+    n->tick(t(1.5));
+    EXPECT_EQ(f.offboard_starts, 2);
+}
+
+// ---------- arrival braking (hold_brake_accel_m_s2) ----------
+
+TEST_F(NodeTest, HoldBrakeAccelDefaultsToZero) {
+    EXPECT_DOUBLE_EQ(node->get_parameter("hold_brake_accel_m_s2").as_double(), 0.0);
+}
+
+TEST_F(NodeTest, HoldBrakeAccelSlowsTheApproachToTheHoldDistance) {
+    const std::vector<rclcpp::Parameter> base = {
+        {"safe_distance_m", 6.0}, {"max_distance_m", 20.0}, {"max_forward_m_s", 6.5},
+        {"forward_gain", 0.8}};
+    auto with = [&](double brake) {
+        std::vector<rclcpp::Parameter> params = base;
+        params.emplace_back("hold_brake_accel_m_s2", brake);
+        FakeState f;
+        auto n = make(params, &f);
+        n->onCameraInfo(cameraInfo());
+        personAtPixel(*n, 960.0, 12.0, t(1.0));  // centred, 6 m beyond the hold distance
+        n->tick(t(1.1));
+        EXPECT_EQ(f.velocities.size(), 1U);
+        return f.velocities.empty() ? 0.0F : f.velocities[0].forward;
+    };
+    const float plain = with(0.0);
+    const float braked = with(1.5);
+    EXPECT_NEAR(plain, 4.8F, 1e-3);  // gain * error, no planning
+    EXPECT_GT(braked, 0.0F);
+    EXPECT_LT(braked, plain);
+    EXPECT_NEAR(braked, 1.5 * (-0.5 + std::sqrt(0.25 + 2.0 * 6.0 / 1.5)), 1e-3);
+}
+
+TEST_F(NodeTest, HoldBrakeAccelIsClampedToItsCeiling) {
+    auto forward_with = [&](double brake) {
+        FakeState f;
+        auto n = make({{"hold_brake_accel_m_s2", brake}, {"safe_distance_m", 6.0},
+                       {"max_distance_m", 20.0}, {"max_forward_m_s", 6.5},
+                       {"forward_gain", 3.0}, {"min_distance_m", 4.0}},
+                      &f);
+        n->onCameraInfo(cameraInfo());
+        personAtPixel(*n, 960.0, 8.0, t(1.0));  // 2 m beyond the hold distance
+        n->tick(t(1.1));
+        EXPECT_EQ(f.velocities.size(), 1U);
+        return f.velocities.empty() ? 0.0F : f.velocities[0].forward;
+    };
+    const float at_ceiling = forward_with(kForwardAccelCeilingMps2);
+    EXPECT_NEAR(at_ceiling, kForwardAccelCeilingMps2 * (-0.5 + std::sqrt(0.25 + 2.0 * 2.0 / 5.0)),
+                1e-3);
+    EXPECT_FLOAT_EQ(forward_with(99.0), at_ceiling);
+}

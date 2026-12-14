@@ -148,7 +148,7 @@
             <div class="panel-heading">Camera / Perception</div>
             <div class="camera-wrap">
               <img class="camera-frame" id="camera-feed"
-                   src="/api/camera/mjpeg" alt="Live annotated drone camera feed">
+                   alt="Live annotated drone camera feed">
             </div>
           </div>
         </section>
@@ -210,7 +210,14 @@
 
       for (const button of document.querySelectorAll(".toggle")) {
         const panel = document.getElementById(button.dataset.panel);
-        const saved = localStorage.getItem(`halo-display-${button.dataset.panel}`);
+        // Storage can be blocked (private windows, embedded previews): the toggles then just
+        // do not remember their state, and the rest of the page still runs.
+        let saved = null;
+        try {
+          saved = localStorage.getItem(`halo-display-${button.dataset.panel}`);
+        } catch (error) {
+          console.warn("Display settings are not being saved:", error);
+        }
         const visible = saved === null ? true : saved === "true";
         button.setAttribute("aria-pressed", String(visible));
         panel.hidden = !visible;
@@ -218,12 +225,41 @@
           const nextVisible = button.getAttribute("aria-pressed") !== "true";
           button.setAttribute("aria-pressed", String(nextVisible));
           panel.hidden = !nextVisible;
-          localStorage.setItem(`halo-display-${button.dataset.panel}`, String(nextVisible));
+          try {
+            localStorage.setItem(`halo-display-${button.dataset.panel}`, String(nextVisible));
+          } catch (error) {
+            console.warn("Display settings are not being saved:", error);
+          }
         });
+      }
+
+      // The camera is fetched one frame at a time, not as an endless stream: through a port
+      // forward or proxy that gives the page a single connection, a stream that never ends
+      // holds that connection and the telemetry requests wait behind it for ever.
+      const CAMERA_PERIOD_MS = 150;
+      const cameraFeed = document.getElementById("camera-feed");
+      let shownCameraUrl = null;
+      cameraFeed.addEventListener("load", () => {
+        if (shownCameraUrl && shownCameraUrl !== cameraFeed.src) {
+          URL.revokeObjectURL(shownCameraUrl);
+        }
+        shownCameraUrl = cameraFeed.src;
+      });
+      async function refreshCamera() {
+        try {
+          const response = await fetch("/api/camera/latest.jpg", { cache: "no-store" });
+          if (response.status === 200) {
+            cameraFeed.src = URL.createObjectURL(await response.blob());
+          }
+        } catch (error) {
+          // the next try is the retry
+        }
+        setTimeout(refreshCamera, CAMERA_PERIOD_MS);
       }
 
       refreshTelemetry();
       setInterval(refreshTelemetry, 2000);
+      refreshCamera();
     </script>
   </body>
 </html>

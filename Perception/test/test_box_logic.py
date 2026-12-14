@@ -10,6 +10,7 @@ from perception.box_logic import (
     clip_box,
     decode_candidates,
     extrapolate_box,
+    frame_strength,
     iou,
     is_plausible_box,
 )
@@ -107,9 +108,9 @@ A_NEAR = (105.0, 100.0, 205.0, 350.0)
 FAR = (800.0, 100.0, 900.0, 350.0)
 
 
-def gate(confirm=3, missed=2):
+def gate(confirm=3, missed=2, reconfirm=0):
     return TrackGate(start_confidence=0.7, confirm_frames=confirm, max_missed=missed,
-                     match_iou=0.2)
+                     match_iou=0.2, reconfirm_frames=reconfirm)
 
 
 def test_gate_needs_consecutive_strong_overlapping_frames():
@@ -166,6 +167,134 @@ def test_gate_recovers_when_the_person_reappears_within_the_limit():
     g.update([(0.9, A)])
     g.update([])
     assert g.update([(0.6, A_NEAR)]) == (0.6, A_NEAR)
+
+
+# ---------- track gate: reconfirm rule ----------
+
+WEAK = 0.6      # keep level: >= keep_confidence (0.5), < start_confidence (0.7)
+STRONG = 0.9
+
+
+def confirmed_gate(confirm, reconfirm, missed=2):
+    g = gate(confirm=confirm, missed=missed, reconfirm=reconfirm)
+    for _ in range(confirm):
+        out = g.update([(STRONG, A)])
+    assert out == (STRONG, A) and g.confirmed
+    return g
+
+
+@pytest.mark.parametrize("confirm", [1, 3, 5])
+@pytest.mark.parametrize("n", [1, 2, 5, 15])
+def test_reconfirm_weak_track_is_returned_for_n_frames_then_dropped(confirm, n):
+    g = confirmed_gate(confirm, n)
+    for _ in range(n):
+        assert g.update([(WEAK, A)]) == (WEAK, A)
+        assert g.confirmed
+    assert g.update([(WEAK, A)]) is None                # frame N+1
+    assert not g.confirmed
+
+
+@pytest.mark.parametrize("n", [2, 5, 15])
+def test_reconfirm_one_strong_frame_in_the_middle_resets_the_count(n):
+    g = confirmed_gate(1, n)
+    for _ in range(n - 1):
+        assert g.update([(WEAK, A)]) is not None
+    assert g.update([(STRONG, A)]) == (STRONG, A)       # resets the counter
+    for _ in range(n):                                  # a full n weak frames are allowed again
+        assert g.update([(WEAK, A)]) == (WEAK, A)
+    assert g.update([(WEAK, A)]) is None
+    assert not g.confirmed
+
+
+@pytest.mark.parametrize("confirm", [1, 3, 5])
+@pytest.mark.parametrize("n", [1, 4])
+def test_reconfirm_after_the_drop_weak_boxes_do_not_restart_and_confirm_is_needed_again(
+        confirm, n):
+    g = confirmed_gate(confirm, n)
+    for _ in range(n + 1):
+        g.update([(WEAK, A)])
+    assert not g.confirmed
+    for _ in range(3 * (confirm + n)):                  # weak boxes never start a track
+        assert g.update([(WEAK, A)]) is None
+        assert not g.confirmed
+    for _ in range(confirm - 1):                        # a full confirm run of strong frames
+        assert g.update([(STRONG, A)]) is None
+        assert not g.confirmed
+    assert g.update([(STRONG, A)]) == (STRONG, A)
+    assert g.confirmed
+
+
+def test_reconfirm_drop_forgets_the_old_box():
+    g = confirmed_gate(2, 1)
+    g.update([(WEAK, A)])
+    g.update([(WEAK, A)])                               # dropped
+    assert g.update([(STRONG, A)]) is None              # 1 of 2, not a continuation
+    assert g.update([(STRONG, A)]) == (STRONG, A)
+
+
+@pytest.mark.parametrize("frames", [1, 15, 100])
+def test_reconfirm_zero_never_drops_weak_track(frames):
+    g = confirmed_gate(3, 0)
+    for _ in range(frames):
+        assert g.update([(WEAK, A)]) == (WEAK, A)
+    assert g.confirmed
+
+
+def test_reconfirm_score_exactly_at_start_confidence_counts_as_strong():
+    g = confirmed_gate(1, 2)
+    for _ in range(10):
+        assert g.update([(0.7, A)]) == (0.7, A)         # == start_confidence: never weak
+    assert g.confirmed
+    g.update([(WEAK, A)])
+    g.update([(WEAK, A)])
+    assert g.update([(0.7, A)]) == (0.7, A)             # exact threshold resets the count
+    g.update([(WEAK, A)])
+    assert g.update([(WEAK, A)]) == (WEAK, A)
+    assert g.update([(WEAK, A)]) is None
+
+
+def test_reconfirm_just_below_start_confidence_counts_as_weak():
+    g = confirmed_gate(1, 2)
+    assert g.update([(0.699, A)]) is not None
+    assert g.update([(0.699, A)]) is not None
+    assert g.update([(0.699, A)]) is None
+
+
+def test_reconfirm_missed_frames_still_drop_through_max_missed():
+    g = confirmed_gate(1, 15, missed=2)
+    assert g.update([]) is None and g.confirmed         # miss 1
+    assert g.update([]) is None and g.confirmed         # miss 2
+    assert g.update([]) is None and not g.confirmed     # miss 3 > max_missed
+
+
+def test_reconfirm_missed_frames_count_as_weak_and_can_drop_first():
+    g = confirmed_gate(1, 2, missed=10)
+    assert g.update([]) is None and g.confirmed         # weak 1
+    assert g.update([]) is None and g.confirmed         # weak 2
+    assert g.update([(WEAK, A)]) is None                # weak 3 > 2: dropped even with a match
+    assert not g.confirmed
+
+
+def test_reconfirm_a_recovered_track_after_a_miss_keeps_its_strong_reset():
+    g = confirmed_gate(1, 3, missed=2)
+    g.update([])                                        # miss, weak 1
+    assert g.update([(STRONG, A_NEAR)]) == (STRONG, A_NEAR)   # recovered and strong: weak 0
+    for _ in range(3):
+        assert g.update([(WEAK, A_NEAR)]) is not None
+    assert g.update([(WEAK, A_NEAR)]) is None
+
+
+def test_reconfirm_negative_value_is_treated_as_disabled():
+    g = gate(confirm=1, reconfirm=-4)
+    assert g.reconfirm_frames == 0
+    g.update([(STRONG, A)])
+    for _ in range(50):
+        assert g.update([(WEAK, A)]) == (WEAK, A)
+
+
+def test_reconfirm_default_is_disabled():
+    g = TrackGate(0.7, 1, 2, 0.2)
+    assert g.reconfirm_frames == 0
 
 
 # ---------- smoother ----------
@@ -249,3 +378,45 @@ def test_stage_timer_summary_and_reset():
     t.reset()
     assert t.frames == 0 and t.summary(1.0).startswith("0.0 fps")
     assert t.summary(0.0).startswith("0.0 fps")                      # no divide by zero
+
+
+# ---------- frame_strength ----------
+
+BOX = (0, 0, 10, 25)
+
+
+def test_frame_strength_empty_is_none():
+    assert frame_strength([], 0.7) == "none"
+
+
+@pytest.mark.parametrize("confs", [[0.69], [0.6, 0.5], [0.0], [0.699, 0.1, 0.5]])
+def test_frame_strength_all_below_the_threshold_is_weak(confs):
+    assert frame_strength([(c, BOX) for c in confs], 0.7) == "weak"
+
+
+@pytest.mark.parametrize("confs", [[0.9], [0.9, 0.5], [0.5, 0.95, 0.6], [1.0]])
+def test_frame_strength_one_strong_candidate_makes_the_frame_strong(confs):
+    assert frame_strength([(c, BOX) for c in confs], 0.7) == "strong"
+
+
+def test_frame_strength_exact_threshold_is_strong():
+    assert frame_strength([(0.7, BOX)], 0.7) == "strong"
+    assert frame_strength([(0.5, BOX), (0.7, BOX)], 0.7) == "strong"
+
+
+def test_frame_strength_just_below_threshold_is_weak():
+    assert frame_strength([(0.7 - 1e-6, BOX)], 0.7) == "weak"
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2), (2, 1, 0), (1, 2, 0), (1, 0, 2)])
+def test_frame_strength_order_of_candidates_is_irrelevant(order):
+    cands = [(0.3, BOX), (0.75, BOX), (0.5, BOX)]
+    assert frame_strength([cands[i] for i in order], 0.7) == "strong"
+    weak = [(0.3, BOX), (0.65, BOX), (0.5, BOX)]
+    assert frame_strength([weak[i] for i in order], 0.7) == "weak"
+
+
+def test_frame_strength_follows_the_given_threshold():
+    cands = [(0.6, BOX)]
+    assert frame_strength(cands, 0.5) == "strong"
+    assert frame_strength(cands, 0.7) == "weak"

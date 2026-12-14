@@ -211,6 +211,18 @@ the command and never exceeds a speed or acceleration limit, but it adds delay t
 too large a value makes the follower overshoot or lose the person, so change it only together with
 the gains (`movement_tune` scores that). Hard ceilings in `follow_logic.hpp` still apply.
 
+`approach_offset_limit` (default 0, at most 1) sets how follow mode mixes turning and moving. At 0
+the drone turns in place until the person is within 3% of the image centre and only then closes
+the range, so it stops whenever the person drifts off centre. Above 0 it keeps closing while it
+turns: the range speed fades linearly to zero when the person is that fraction of the half image
+width off centre (`config/pursuit.yaml` uses 0.5). Every speed and stopping limit still applies.
+
+`hold_brake_accel_m_s2` (default 0 = off, at most 5) stops the drone overshooting the safe distance
+when it arrives fast, for example straight after a handover. The approach speed is capped at what
+can still be braked to a stop at the safe distance at that rate, after 0.5 s of latency. Keep it
+below `max_forward_accel_m_s2` (`config/pursuit.yaml` uses 1.5 with a 2.0 limit). It only lowers
+the approach speed: a fast runner is trailed a little further back.
+
 `config/sim_tuned.yaml` holds values tuned **for the simulator**, for smooth motion. Load it with
 `ros2 launch movement movement.launch.py params_file:=<path to config/sim_tuned.yaml>`
 (`sim_check --tuned` does). They may need retuning for hardware, a different camera rate, or other

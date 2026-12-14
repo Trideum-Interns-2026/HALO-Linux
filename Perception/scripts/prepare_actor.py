@@ -47,7 +47,7 @@ import numpy as np
 NS = "http://www.collada.org/2005/11/COLLADASchema"
 C = "{%s}" % NS
 ET.register_namespace("", NS)
-TARGET_HEIGHT_M = 1.9  # matches person_detector's person_height_m
+TARGET_HEIGHT_M = 1.75  # matches Tracking's human_height_m: it ranges him by his height
 SKIN = "walk"
 
 

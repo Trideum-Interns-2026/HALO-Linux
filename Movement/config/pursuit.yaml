@@ -21,6 +21,14 @@
     max_strafe_accel_m_s2: 1.0
     max_yaw_accel_deg_s2: 60.0
     command_smoothing_s: 0.1
+    # Keep closing while turning: the approach speed fades to zero when the person is this far
+    # off centre (fraction of the half image width). 0 = stop and turn first, which made the
+    # follow stop and start whenever the person changed direction.
+    approach_offset_limit: 0.5
+    # Arrive at the safe distance without overshooting: plan the approach around this braking
+    # rate (below max_forward_accel_m_s2 so the limiter can follow it). Keeping pace with a
+    # 4 m/s runner then needs 4 * 0.5 + 4^2 / 3 = 7.3 m beyond the hold distance. 0 = off.
+    hold_brake_accel_m_s2: 1.5
     max_vertical_speed_m_s: 0.5   # hard ceiling in code: 0.5 m/s (terrain rises up to ~8 m)
     max_vertical_accel_m_s2: 0.5
     # Ignore person estimates whose 3-sigma error on any ECEF axis exceeds this. Generous on

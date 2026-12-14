@@ -140,6 +140,45 @@ def test_flight_time_uses_px4_timestamps_and_freezes_when_landed(make_node):
     assert node.build_payload()["flight_time_s"] == pytest.approx(1.25)
 
 
+WALL_CLOCK_US = 1_797_274_615_000_000        # December 2026, as the uXRCE-DDS agent stamps it
+
+
+def test_flight_time_counts_on_the_node_clock_when_px4_timestamp_is_wall_clock(make_node):
+    node = make_node(FakePoster())
+    clock = {"now": 100.0}
+    node._now_s = lambda: clock["now"]
+    node._on_drone(drone_msg(node))
+    landed = VehicleLandDetected()
+    landed.landed = False
+    node._on_land_detected(landed)
+    vehicle = VehicleStatus()
+    vehicle.takeoff_time = 10_000_000             # time since boot
+    vehicle.timestamp = WALL_CLOCK_US
+    node._on_vehicle_status(vehicle)
+    node._drone = (clock["now"], node._drone[1])
+    assert node.build_payload()["flight_time_s"] == pytest.approx(0.0)
+
+    clock["now"] = 112.5
+    vehicle.timestamp = WALL_CLOCK_US + 12_500_000
+    node._on_vehicle_status(vehicle)
+    node._drone = (clock["now"], node._drone[1])
+    assert node.build_payload()["flight_time_s"] == pytest.approx(12.5)
+
+    landed.landed = True                          # frozen once landed
+    node._on_land_detected(landed)
+    clock["now"] = 150.0
+    node._on_vehicle_status(vehicle)
+    node._drone = (clock["now"], node._drone[1])
+    assert node.build_payload()["flight_time_s"] == pytest.approx(12.5)
+
+    landed.landed = False                         # a new takeoff starts again from zero
+    node._on_land_detected(landed)
+    vehicle.takeoff_time = 70_000_000
+    node._on_vehicle_status(vehicle)
+    node._drone = (clock["now"], node._drone[1])
+    assert node.build_payload()["flight_time_s"] == pytest.approx(0.0)
+
+
 def test_stale_battery_data_is_not_posted(make_node):
     node = make_node(FakePoster(), maximum_input_age_s=0.5)
     node._on_drone(drone_msg(node))

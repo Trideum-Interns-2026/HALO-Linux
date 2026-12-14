@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <stdexcept>
 
 #include "tracking/geodesy.hpp"
@@ -103,6 +104,70 @@ inline Quaternion eulerQuaternion(double roll, double pitch, double yaw) {
         cr * sp * cy + sr * cp * sy,
         cr * cp * sy - sr * sp * cy
     };
+}
+
+// Gimbal attitude flags, as in MAVLink GIMBAL_DEVICE_FLAGS and px4_msgs/GimbalDeviceAttitudeStatus.
+constexpr std::uint16_t kGimbalFlagRetract = 1;
+constexpr std::uint16_t kGimbalFlagYawLock = 16;
+constexpr std::uint16_t kGimbalFlagYawInVehicleFrame = 32;
+constexpr std::uint16_t kGimbalFlagYawInEarthFrame = 64;
+
+// True when the gimbal reports its yaw from north; false when from the vehicle's heading. The
+// two explicit frame flags decide; a gimbal that sets neither follows the older rule, where a
+// locked yaw is from north.
+inline bool gimbalYawInEarthFrame(std::uint16_t device_flags) {
+    if ((device_flags & kGimbalFlagYawInEarthFrame) != 0) {
+        return true;
+    }
+    if ((device_flags & kGimbalFlagYawInVehicleFrame) != 0) {
+        return false;
+    }
+    return (device_flags & kGimbalFlagYawLock) != 0;
+}
+
+// A stowed gimbal does not point the camera anywhere useful.
+inline bool gimbalRetracted(std::uint16_t device_flags) {
+    return (device_flags & kGimbalFlagRetract) != 0;
+}
+
+inline Quaternion normalized(const Quaternion& quaternion) {
+    const double norm = std::sqrt(
+        quaternion.w * quaternion.w + quaternion.x * quaternion.x +
+        quaternion.y * quaternion.y + quaternion.z * quaternion.z);
+    if (!std::isfinite(norm) || norm <= 0.0) {
+        throw std::invalid_argument("attitude quaternion must be finite and non-zero");
+    }
+    return {quaternion.w / norm, quaternion.x / norm, quaternion.y / norm, quaternion.z / norm};
+}
+
+// first * second: the rotation that applies second, then first.
+inline Quaternion multiply(const Quaternion& first, const Quaternion& second) {
+    return {
+        first.w * second.w - first.x * second.x - first.y * second.y - first.z * second.z,
+        first.w * second.x + first.x * second.w + first.y * second.z - first.z * second.y,
+        first.w * second.y - first.x * second.z + first.y * second.w + first.z * second.x,
+        first.w * second.z + first.x * second.y - first.y * second.x + first.z * second.w
+    };
+}
+
+// Heading in radians, clockwise from north, of a front-right-down to north-east-down attitude.
+inline double headingRad(const Quaternion& frd_to_ned) {
+    const auto q = normalized(frd_to_ned);
+    return std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+}
+
+// Attitude (front-right-down to north-east-down) of the platform a gimbal holds the camera on.
+// The gimbal reports its own roll and pitch against the horizon, so the vehicle's roll and
+// pitch drop out; only its heading is used, and only when the gimbal's yaw is measured from it.
+inline Quaternion gimbalPlatformToNed(
+    const Quaternion& vehicle_frd_to_ned,
+    const Quaternion& gimbal_attitude,
+    bool gimbal_yaw_in_earth_frame) {
+    const auto gimbal = normalized(gimbal_attitude);
+    if (gimbal_yaw_in_earth_frame) {
+        return gimbal;
+    }
+    return multiply(eulerQuaternion(0.0, 0.0, headingRad(vehicle_frd_to_ned)), gimbal);
 }
 
 inline std::array<double, 3> cameraOpticalToBodyFrd(

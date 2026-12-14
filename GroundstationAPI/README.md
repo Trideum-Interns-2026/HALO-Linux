@@ -13,7 +13,8 @@ python -m pip install -r requirements.txt
 uvicorn main:app --reload
 ```
 
-In the dev container, `groundstation` runs this app on 127.0.0.1:8000 (same as `uvicorn main:app`).
+In the dev container, `groundstation` runs this app on port 8000 of both loopback addresses
+(`--host localhost`: 127.0.0.1 and ::1, because the VS Code port forward may use either).
 
 Open <http://127.0.0.1:8000> for the dashboard or
 <http://127.0.0.1:8000/docs> for interactive API documentation. Use

@@ -10,9 +10,9 @@ Topics
 
 Parameters (all optional, see declare_parameter below for defaults)
     triton_url, model_name, min_confidence, keep_confidence, confirm_frames, max_missed_frames,
-    match_iou, min_box_height_frac, min_aspect, max_aspect, smooth_box, smoothing_alpha,
-    smoothing_beta, async_inference, timing_report_s, triton_timeout_s, image_topic,
-    detection_topic, image_reliability
+    reconfirm_frames, match_iou, min_box_height_frac, min_aspect, max_aspect, smooth_box,
+    smoothing_alpha, smoothing_beta, async_inference, timing_report_s, triton_timeout_s,
+    image_topic, detection_topic, image_reliability
 
 Frames are processed on a worker thread that only ever keeps the newest one, so a slow Triton
 call drops frames instead of queuing them (steady rate, no growing lag).
@@ -33,7 +33,8 @@ from sensor_msgs.msg import Image
 from tritonclient.utils import InferenceServerException
 
 from perception.box_logic import (
-    BoxSmoother, StageTimer, TrackGate, clip_box, decode_candidates, is_plausible_box)
+    BoxSmoother, StageTimer, TrackGate, clip_box, decode_candidates, frame_strength,
+    is_plausible_box)
 from perception.image_qos import IMAGE_RELIABILITY, image_qos
 
 INPUT_SIZE = 640        # fixed by config.pbtxt: dims [3, 640, 640]
@@ -41,6 +42,8 @@ MIN_CONFIDENCE = 0.7    # score needed to START a track (trees scored ~0.6 at 0.
 KEEP_CONFIDENCE = 0.5   # score that keeps an already confirmed track alive
 CONFIRM_FRAMES = 3      # consecutive overlapping frames before the first Detection
 MAX_MISSED_FRAMES = 5   # frames without a match before the track is dropped
+RECONFIRM_FRAMES = 45   # frames a track may go without scoring MIN_CONFIDENCE again
+SEEN_KEYS = ("strong", "weak", "none", "published")
 MATCH_IOU = 0.2         # overlap with the previous box that counts as "the same person"
 MIN_BOX_HEIGHT_FRAC = 0.03   # box height / frame height below this is not a person
 MIN_ASPECT = 1.2        # box height / width: a person is taller than wide
@@ -67,6 +70,7 @@ class YoloPersonDetector(Node):
             self.declare_parameter("keep_confidence", KEEP_CONFIDENCE).value, self.min_confidence)
         confirm_frames = self.declare_parameter("confirm_frames", CONFIRM_FRAMES).value
         max_missed = self.declare_parameter("max_missed_frames", MAX_MISSED_FRAMES).value
+        reconfirm = self.declare_parameter("reconfirm_frames", RECONFIRM_FRAMES).value
         match_iou = self.declare_parameter("match_iou", MATCH_IOU).value
         self.min_box_height_frac = self.declare_parameter(
             "min_box_height_frac", MIN_BOX_HEIGHT_FRAC).value
@@ -90,9 +94,11 @@ class YoloPersonDetector(Node):
         # gRPC client for the shared Triton server (connects on first infer)
         self.triton = grpcclient.InferenceServerClient(url=self.triton_url)
 
-        self.gate = TrackGate(self.min_confidence, confirm_frames, max_missed, match_iou)
+        self.gate = TrackGate(self.min_confidence, confirm_frames, max_missed, match_iou,
+                              reconfirm)
         self.smoother = BoxSmoother(alpha, beta)
         self.timer = StageTimer()
+        self._seen = dict.fromkeys(SEEN_KEYS, 0)   # frame counts for the timing report
         self._timer_start = time.monotonic()
 
         # Latest-frame-only hand-off to the worker thread (see _worker)
@@ -114,7 +120,8 @@ class YoloPersonDetector(Node):
         self.get_logger().info(
             f"Ready: triton={self.triton_url} model={self.model_name} "
             f"min_confidence={self.min_confidence} keep={self.keep_confidence} "
-            f"confirm={confirm_frames} smooth={self.smooth_box} async={self.async_inference} "
+            f"confirm={confirm_frames} reconfirm={reconfirm} smooth={self.smooth_box} "
+            f"async={self.async_inference} "
             f"timeout={self.triton_timeout_s}s "
             f"image={self.image_topic}({self.image_reliability})")
 
@@ -170,6 +177,8 @@ class YoloPersonDetector(Node):
         cands = [c for c in cands if is_plausible_box(
             c[1], fh, self.min_box_height_frac, self.min_aspect, self.max_aspect)]
         det = self.gate.update(cands)
+        self._seen[frame_strength(cands, self.min_confidence)] += 1
+        self._seen["published"] += det is not None
         if not self.gate.confirmed:
             self.smoother.reset()
         self._record_timing(t0, t1, t2, time.perf_counter())
@@ -198,7 +207,12 @@ class YoloPersonDetector(Node):
         now = time.monotonic()
         window = now - self._timer_start
         if window >= self.timing_report_s:
-            self.get_logger().info(f"timing: {self.timer.summary(window)}")
+            seen = self._seen
+            self.get_logger().info(
+                f"timing: {self.timer.summary(window)} | published {seen['published']} frames; "
+                f"person strong in {seen['strong']}, weak in {seen['weak']}, "
+                f"absent in {seen['none']}")
+            self._seen = dict.fromkeys(SEEN_KEYS, 0)
             self.timer.reset()
             self._timer_start = now
 

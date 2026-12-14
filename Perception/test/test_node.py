@@ -3,6 +3,7 @@
 Needs the workspace sourced (source /opt/ros2_ws/install/setup.bash),
 but no sim and no Triton server.
 """
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import threading
@@ -16,7 +17,13 @@ from rclpy.parameter import Parameter
 from rclpy.qos import HistoryPolicy, ReliabilityPolicy
 from tritonclient.utils import InferenceServerException
 
-from perception.yolo_person_detector import YoloPersonDetector
+from perception import yolo_person_detector
+from perception.yolo_person_detector import (
+    CONFIRM_FRAMES,
+    RECONFIRM_FRAMES,
+    SEEN_KEYS,
+    YoloPersonDetector,
+)
 from perception_msgs.msg import Detection
 
 
@@ -122,6 +129,9 @@ def test_parameters_have_documented_defaults(make_node):
     assert node.get_parameter("min_confidence").value == pytest.approx(0.7)
     assert node.get_parameter("keep_confidence").value == pytest.approx(0.5)
     assert node.get_parameter("confirm_frames").value == 3
+    assert node.get_parameter("confirm_frames").value == CONFIRM_FRAMES
+    assert node.get_parameter("reconfirm_frames").value == 45
+    assert node.get_parameter("reconfirm_frames").value == RECONFIRM_FRAMES
     assert node.get_parameter("max_missed_frames").value == 5
     assert node.get_parameter("smooth_box").value is True
     assert node.get_parameter("async_inference").value is True
@@ -196,13 +206,69 @@ def test_wide_loud_box_does_not_hide_the_real_person(make_node):
 
 
 def test_default_publishes_only_after_three_confirming_frames(make_node):
+    # the count follows CONFIRM_FRAMES, which is 3 again (matches the name)
     node = make_node(async_inference=False)
     node._infer = lambda blob: raw_with(PERSON)
-    node.on_image(camera_image())
-    node.on_image(camera_image())
+    for _ in range(CONFIRM_FRAMES - 1):
+        node.on_image(camera_image())
     node.pub.publish.assert_not_called()
     node.on_image(camera_image())
     node.pub.publish.assert_called_once()
+
+
+def test_default_confirm_count_is_three_frames(make_node):
+    node = make_node(async_inference=False)
+    node._infer = lambda blob: raw_with(PERSON)
+    for _ in range(2):
+        node.on_image(camera_image())
+    node.pub.publish.assert_not_called()
+    node.on_image(camera_image())
+    node.pub.publish.assert_called_once()
+
+
+WEAK_PERSON = (10, 320, 290, 40, 100, 0.55)   # keep level: >= 0.5, < 0.7
+
+
+def test_weak_only_track_stops_being_published_after_reconfirm_frames(make_node):
+    node = make_node(async_inference=False, confirm_frames=1, reconfirm_frames=3,
+                     smooth_box=False)
+    node._infer = lambda blob: raw_with(PERSON)
+    node.on_image(camera_image())
+    assert node.pub.publish.call_count == 1
+    node._infer = lambda blob: raw_with(WEAK_PERSON)
+    for _ in range(3):
+        node.on_image(camera_image())
+    assert node.pub.publish.call_count == 4             # 3 weak frames still published
+    node.on_image(camera_image())                       # weak frame 4 > 3: dropped
+    assert node.pub.publish.call_count == 4
+    node.on_image(camera_image())                       # weak boxes cannot restart it
+    assert node.pub.publish.call_count == 4
+    node._infer = lambda blob: raw_with(PERSON)
+    node.on_image(camera_image())                       # confirm_frames=1: strong restarts
+    assert node.pub.publish.call_count == 5
+
+
+def test_reconfirm_frames_zero_keeps_a_weak_track_forever(make_node):
+    node = make_node(async_inference=False, confirm_frames=1, reconfirm_frames=0,
+                     smooth_box=False)
+    node._infer = lambda blob: raw_with(PERSON)
+    node.on_image(camera_image())
+    node._infer = lambda blob: raw_with(WEAK_PERSON)
+    for _ in range(40):
+        node.on_image(camera_image())
+    assert node.pub.publish.call_count == 41
+
+
+def test_default_reconfirm_drops_a_weak_track_after_45_frames(make_node):
+    node = make_node(async_inference=False, confirm_frames=1, smooth_box=False)
+    node._infer = lambda blob: raw_with(PERSON)
+    node.on_image(camera_image())
+    node._infer = lambda blob: raw_with(WEAK_PERSON)
+    for _ in range(RECONFIRM_FRAMES):
+        node.on_image(camera_image())
+    assert node.pub.publish.call_count == 1 + RECONFIRM_FRAMES
+    node.on_image(camera_image())
+    assert node.pub.publish.call_count == 1 + RECONFIRM_FRAMES
 
 
 def test_track_survives_a_low_confidence_frame_then_is_dropped(make_node):
@@ -299,6 +365,96 @@ def test_timing_summary_is_logged_when_enabled(make_node):
     time.sleep(0.01)
     node.on_image(camera_image())
     assert any("timing:" in m and "triton" in m for m in logged)
+
+
+def count_frames(node, *raws):
+    """Feed one frame per Triton-shaped output; return the publish count after each."""
+    counts = []
+    for raw in raws:
+        node._infer = lambda blob, raw=raw: raw
+        node.on_image(camera_image())
+        counts.append(node.pub.publish.call_count)
+    return counts
+
+
+def test_seen_counters_start_at_zero_for_every_key(node):
+    assert SEEN_KEYS == ("strong", "weak", "none", "published")
+    assert node._seen == {"strong": 0, "weak": 0, "none": 0, "published": 0}
+
+
+def test_seen_counts_a_strong_a_weak_and_an_empty_frame(node):
+    count_frames(node, raw_with(PERSON), raw_with(WEAK_PERSON), raw_with())
+    # strong and weak frames both publish (the weak one keeps the confirmed track alive)
+    assert node.pub.publish.call_count == 2
+    assert node._seen == {"strong": 1, "weak": 1, "none": 1, "published": 2}
+
+
+def test_seen_published_matches_publishes_with_the_confirm_delay(make_node):
+    node = make_node(async_inference=False, smooth_box=False)       # default confirm: 3
+    count_frames(node, *[raw_with(PERSON)] * 4, raw_with())
+    assert node.pub.publish.call_count == 2             # frames 3 and 4 only
+    assert node._seen["published"] == node.pub.publish.call_count
+    assert (node._seen["strong"], node._seen["weak"], node._seen["none"]) == (4, 0, 1)
+
+
+def test_seen_shape_filtered_box_counts_as_absent(node):
+    count_frames(node, raw_with(TREE_WIDE))
+    assert node._seen == {"strong": 0, "weak": 0, "none": 1, "published": 0}
+
+
+def test_seen_counts_a_candidate_below_min_confidence_as_weak_and_unpublished(node):
+    count_frames(node, raw_with(WEAK_PERSON))           # 0.55: no track yet, cannot start one
+    node.pub.publish.assert_not_called()
+    assert node._seen == {"strong": 0, "weak": 1, "none": 0, "published": 0}
+
+
+def test_seen_counts_a_triton_failure_in_no_bucket(node):
+    def broken(blob):
+        raise InferenceServerException("Deadline Exceeded")
+    node._infer = broken
+    node.on_image(camera_image())
+    assert sum(node._seen.values()) == 0
+
+
+@pytest.fixture
+def fake_clock(monkeypatch):
+    """A controllable time.monotonic for the detector module (perf_counter stays real)."""
+    clock = SimpleNamespace(now=100.0)
+    monkeypatch.setattr(yolo_person_detector, "time", SimpleNamespace(
+        monotonic=lambda: clock.now, perf_counter=time.perf_counter))
+    return clock
+
+
+def test_timing_line_has_the_counts_and_the_counters_reset_after_it(make_node, fake_clock):
+    node = make_node(**PASS_THROUGH, timing_report_s=10.0)
+    logged = []
+    node.get_logger().info = lambda m, **k: logged.append(m)
+    count_frames(node, raw_with(PERSON), raw_with(WEAK_PERSON), raw_with())
+    assert logged == []                                  # window not over yet
+    fake_clock.now += 10.0
+    count_frames(node, raw_with(PERSON))                 # this frame triggers the report
+    assert len(logged) == 1
+    line = logged[0]
+    assert line.startswith("timing:")
+    assert line.endswith("| published 3 frames; person strong in 2, weak in 1, absent in 1")
+    assert node._seen == {"strong": 0, "weak": 0, "none": 0, "published": 0}
+    # the next window starts from zero and the window itself restarted
+    count_frames(node, raw_with(PERSON))
+    assert len(logged) == 1
+    fake_clock.now += 10.0
+    count_frames(node, raw_with())
+    assert len(logged) == 2
+    assert logged[1].endswith("| published 1 frames; person strong in 1, weak in 0, absent in 1")
+
+
+def test_no_timing_line_and_no_report_before_the_window(make_node, fake_clock):
+    node = make_node(**PASS_THROUGH, timing_report_s=10.0)
+    logged = []
+    node.get_logger().info = lambda m, **k: logged.append(m)
+    fake_clock.now += 9.99
+    count_frames(node, raw_with(PERSON))
+    assert logged == []
+    assert node._seen["strong"] == 1
 
 
 def test_no_timing_work_when_disabled(node):

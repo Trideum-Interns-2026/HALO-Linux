@@ -35,6 +35,7 @@ Thumbs.db
 # TensorRT engines are GPU/driver/TensorRT-version specific — build them on
 # the Spark with infra/triton/build_engine.sh, never commit one
 infra/triton/model_repository/*/[0-9]*/
+infra/triton/.build/
 *.onnx
 *.plan
 *.engine

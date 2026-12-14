@@ -8,7 +8,10 @@ The UI never talks to ROS or the vehicle directly, and this node never commands 
 The dashboard shows only vehicle position, tracked target position and distance, battery remaining
 percentage and estimated minutes left, flight time, and last telemetry time. Target distance is
 calculated as the straight-line WGS84 distance between the drone and target positions. Flight time
-uses PX4's takeoff and system timestamps and freezes when PX4 reports the vehicle landed.
+uses PX4's takeoff and system timestamps and freezes when PX4 reports the vehicle landed. When
+the two are on different clocks (uXRCE-DDS time synchronisation rewrites the message timestamp
+to wall-clock time, while `takeoff_time` stays time since boot) the bridge counts on its own
+clock from when it first saw that takeoff, so a bridge started mid-flight under-reports.
 
 ## Topics
 

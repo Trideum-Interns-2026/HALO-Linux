@@ -15,3 +15,7 @@ Regenerate the world after re-exporting the chunks (needs: pip install trimesh -
 
 GPS reference of the origin (--lat/--lon/--elev) is approximate Big Spring Park; set the real one
 if the export's origin is known.
+
+Sky: the world uses Worlds/skybox/kloofendal_48d_partly_cloudy_puresky_1k_cubemap.dds. Gazebo needs a
+cubemap, so it is made from the 2:1 panorama beside it (gen_levels.py --sky picks another, '' for none):
+    python3 /workspace/scripts/gen_skybox.py /workspace/Worlds/skybox/<panorama>.dds

@@ -34,6 +34,9 @@
       <ambient>0.6 0.6 0.6 1</ambient>
       <background>0.7 0.8 1 1</background>
       <shadows>false</shadows>
+      <sky>
+        <cubemap_uri>skybox/kloofendal_48d_partly_cloudy_puresky_1k_cubemap.dds</cubemap_uri>
+      </sky>
     </scene>
 
     <!-- Sun: directional light from the south-east, high in the sky, with shadows off for speed. -->

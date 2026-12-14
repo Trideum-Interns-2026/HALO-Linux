@@ -1,5 +1,6 @@
 from fastapi.testclient import TestClient
 
+import main
 from main import app
 
 
@@ -14,7 +15,9 @@ def test_dashboard_and_health_are_available() -> None:
     assert "HALO GROUND STATION" in dashboard.text
     assert "Send test telemetry" not in dashboard.text
     assert 'fetch("/api/telemetry/latest"' in dashboard.text
-    assert 'src="/api/camera/mjpeg"' in dashboard.text
+    # the page polls single frames; an endless MJPEG stream starved its telemetry requests
+    assert 'fetch("/api/camera/latest.jpg"' in dashboard.text
+    assert 'src="/api/camera/mjpeg"' not in dashboard.text
     assert 'method: "POST"' not in dashboard.text
     assert 'id="health-panel"' not in dashboard.text
     assert "Flight mode" not in dashboard.text
@@ -124,6 +127,20 @@ def test_camera_frame_can_be_received_and_read_back() -> None:
     assert status.status_code == 200
     assert status.json()["streaming"] is True
     assert status.json()["received_at"]
+
+
+def test_latest_camera_frame_is_served_as_one_jpeg(monkeypatch) -> None:
+    monkeypatch.setattr(main, "latest_camera_frame", None)
+    assert client.get("/api/camera/latest.jpg").status_code == 204
+
+    frame = b"\xff\xd8\xff\xe0frame\xff\xd9"
+    client.post("/api/camera/frame", content=frame, headers={"Content-Type": "image/jpeg"})
+    latest = client.get("/api/camera/latest.jpg")
+
+    assert latest.status_code == 200
+    assert latest.content == frame
+    assert latest.headers["content-type"] == "image/jpeg"
+    assert latest.headers["cache-control"] == "no-store"
 
 
 def test_camera_frame_rejects_wrong_type_and_empty_body() -> None:

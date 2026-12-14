@@ -15,7 +15,7 @@ from sensor_msgs.msg import CompressedImage
 from tracking_msgs.msg import TrackingState
 
 from ui.http_poster import HttpPoster
-from ui.telemetry_mapper import build_telemetry, is_fresh
+from ui.telemetry_mapper import build_telemetry, is_fresh, same_px4_clock
 
 DEFAULT_API_URL = "http://127.0.0.1:8000/api/telemetry"
 DEFAULT_CAMERA_TOPIC = "/perception/debug_image/compressed"
@@ -65,6 +65,7 @@ class UiBridgeNode(Node):
         self._vehicle_status = None
         self._landed = None
         self._takeoff_time_us = None
+        self._takeoff_seen_s = 0.0      # node clock when that takeoff was first seen
         self._flight_time_s = None
         self._lock = threading.Lock()
         self._in_flight = False
@@ -115,7 +116,17 @@ class UiBridgeNode(Node):
     def _on_vehicle_status(self, msg: VehicleStatus) -> None:
         takeoff_time_us = int(msg.takeoff_time)
         timestamp_us = int(msg.timestamp)
-        if takeoff_time_us > 0 and timestamp_us >= takeoff_time_us:
+        if takeoff_time_us > 0 and not same_px4_clock(timestamp_us, takeoff_time_us):
+            # The timestamp is on another clock than takeoff_time (see same_px4_clock), so
+            # count on this node's clock from when this takeoff was first seen.
+            now_s = self._now_s()
+            if self._takeoff_time_us != takeoff_time_us:
+                self._takeoff_time_us = takeoff_time_us
+                self._takeoff_seen_s = now_s
+                self._flight_time_s = 0.0
+            elif self._landed is not True:
+                self._flight_time_s = max(0.0, now_s - self._takeoff_seen_s)
+        elif takeoff_time_us > 0 and timestamp_us >= takeoff_time_us:
             if self._takeoff_time_us != takeoff_time_us or self._landed is not True:
                 self._takeoff_time_us = takeoff_time_us
                 self._flight_time_s = (timestamp_us - takeoff_time_us) / 1_000_000.0

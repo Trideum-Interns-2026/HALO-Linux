@@ -82,6 +82,18 @@ def get_camera_status() -> dict[str, str | bool | None]:
     }
 
 
+@app.get("/api/camera/latest.jpg")
+def get_camera_latest() -> Response:
+    """The newest camera frame as one JPEG (204 until one has arrived). The dashboard polls
+    this; unlike the MJPEG stream it never holds a connection open."""
+    with camera_lock:
+        frame = latest_camera_frame
+    if not frame:
+        return Response(status_code=204)
+    return Response(
+        content=frame, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
 async def camera_mjpeg() -> AsyncIterator[bytes]:
     while True:
         with camera_lock:

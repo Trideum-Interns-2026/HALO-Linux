@@ -15,4 +15,7 @@ if [[ ! -x "$PYTHON" ]]; then
 fi
 
 cd "$API_DIR"
-exec "$PYTHON" -m uvicorn main:app --reload --host 127.0.0.1 --port 8000 "$@"
+# "localhost", not 127.0.0.1: it binds both loopback addresses. The VS Code port forward
+# connects to localhost, which is ::1 first here; on 127.0.0.1 alone the browser gets the
+# page on one connection and its telemetry requests on the next are refused.
+exec "$PYTHON" -m uvicorn main:app --reload --host localhost --port 8000 "$@"

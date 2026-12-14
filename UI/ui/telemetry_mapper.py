@@ -16,6 +16,21 @@ WGS84_ECCENTRICITY_SQUARED = (
 )
 
 
+# Microseconds. A PX4 boot clock stays far below this (31 years of uptime); a wall-clock time
+# (since 1970) has been above it since 2001.
+BOOT_CLOCK_LIMIT_US = 1_000_000_000_000_000
+
+
+def same_px4_clock(timestamp_us: int, takeoff_time_us: int) -> bool:
+    """True when a VehicleStatus timestamp and its takeoff_time count from the same zero.
+
+    takeoff_time is always PX4's time since boot. With uXRCE-DDS time synchronisation on (the
+    default) the client rewrites `timestamp` to the agent's wall clock, and the two are then
+    decades apart, so their difference is not a flight time.
+    """
+    return (timestamp_us >= BOOT_CLOCK_LIMIT_US) == (takeoff_time_us >= BOOT_CLOCK_LIMIT_US)
+
+
 def is_valid_position(position: Position) -> bool:
     """True if latitude/longitude are in range and every value is finite."""
     latitude, longitude, altitude = position

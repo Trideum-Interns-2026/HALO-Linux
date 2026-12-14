@@ -1,4 +1,5 @@
-# Triton model config for the shared YOLOv8n person detector.
+# Triton model config for the shared YOLO person detector (YOLO26x by default, see
+# ../../build_engine.sh; any Ultralytics detector exported with the [84, 8400] head fits).
 # Schema: https://docs.nvidia.com/deeplearning/triton-inference-server/user-guide/docs/user_guide/model_configuration.html
 #
 # The engine itself (1/model.plan) is NOT committed — it is specific to the

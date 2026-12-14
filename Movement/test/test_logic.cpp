@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <iostream>
+#include <string>
 #include <algorithm>
 #include <limits>
 #include <vector>
@@ -845,4 +847,462 @@ TEST(LastKnown, ZeroRateOrArcOrBadTimeCommandsNothing) {
     EXPECT_DOUBLE_EQ(computeLastKnownSearchCommand(-1.0, 1.0, searchParams()).yawspeed_deg_s, 0.0);
     EXPECT_DOUBLE_EQ(computeLastKnownSearchCommand(std::numeric_limits<double>::quiet_NaN(), 1.0,
                                                    searchParams()).yawspeed_deg_s, 0.0);
+}
+
+// ---------- approach share while off centre (approach_offset_limit) ----------
+
+namespace {
+// Pixel column of a target whose normalised offset is `offset` (camera(): half width 960 px).
+double pixelAt(double offset) { return 960.0 + 960.0 * offset; }
+
+FollowParams limitParams(double limit) {
+    FollowParams p;
+    p.approach_offset_limit = limit;
+    return sanitize(p);
+}
+}  // namespace
+
+TEST(ApproachShare, DefaultIsZeroAndSanitizeKeepsIt) {
+    EXPECT_DOUBLE_EQ(FollowParams{}.approach_offset_limit, 0.0);
+    EXPECT_DOUBLE_EQ(kDefaultApproachOffsetLimit, 0.0);
+    EXPECT_DOUBLE_EQ(sanitize(FollowParams{}).approach_offset_limit, 0.0);
+}
+
+TEST(ApproachShare, FullInsideAndExactlyAtTheDeadbandForAnyLimit) {
+    for (double limit : {0.0, 0.1, 0.5, 1.0}) {
+        const FollowParams p = limitParams(limit);
+        EXPECT_DOUBLE_EQ(approachShare(0.0, p), 1.0);
+        EXPECT_DOUBLE_EQ(approachShare(kTargetCenterDeadband * 0.5, p), 1.0);
+        EXPECT_DOUBLE_EQ(approachShare(kTargetCenterDeadband, p), 1.0);
+    }
+}
+
+TEST(ApproachShare, ZeroOutsideTheDeadbandWhenTheLimitIsZero) {
+    const FollowParams p = limitParams(0.0);
+    for (double offset : {kTargetCenterDeadband + 1e-9, 0.05, 0.25, 0.5, 1.0}) {
+        EXPECT_DOUBLE_EQ(approachShare(offset, p), 0.0) << offset;
+    }
+}
+
+TEST(ApproachShare, FadesLinearlyToZeroAtTheLimit) {
+    const FollowParams p = limitParams(0.5);
+    EXPECT_NEAR(approachShare(0.25, p), 0.5, 1e-12);
+    EXPECT_NEAR(approachShare(0.125, p), 0.75, 1e-12);
+    EXPECT_NEAR(approachShare(0.375, p), 0.25, 1e-12);
+    EXPECT_DOUBLE_EQ(approachShare(0.5, p), 0.0);
+    EXPECT_DOUBLE_EQ(approachShare(0.75, p), 0.0);
+    EXPECT_DOUBLE_EQ(approachShare(1.0, p), 0.0);
+}
+
+TEST(ApproachShare, AlwaysWithinZeroAndOneAndNeverIncreasesWithOffset) {
+    for (double limit : {0.0, 0.02, 0.05, 0.5, 1.0}) {
+        const FollowParams p = limitParams(limit);
+        double previous = 1.0;
+        for (int i = 0; i <= 200; ++i) {
+            const double s = approachShare(i / 200.0, p);
+            EXPECT_GE(s, 0.0);
+            EXPECT_LE(s, 1.0);
+            EXPECT_LE(s, previous + 1e-12);
+            previous = s;
+        }
+    }
+    // A limit inside the deadband still gives a non-negative share just outside it.
+    EXPECT_DOUBLE_EQ(approachShare(0.04, limitParams(0.02)), 0.0);
+}
+
+TEST(ApproachShare, SanitizeClampsTheLimit) {
+    FollowParams p;
+    p.approach_offset_limit = -3.0;
+    EXPECT_DOUBLE_EQ(sanitize(p).approach_offset_limit, 0.0);
+    p.approach_offset_limit = 99.0;
+    EXPECT_DOUBLE_EQ(sanitize(p).approach_offset_limit, kApproachOffsetLimitCeiling);
+    EXPECT_DOUBLE_EQ(kApproachOffsetLimitCeiling, 1.0);
+    p.approach_offset_limit = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_DOUBLE_EQ(sanitize(p).approach_offset_limit, kDefaultApproachOffsetLimit);
+    p.approach_offset_limit = std::numeric_limits<double>::infinity();
+    EXPECT_DOUBLE_EQ(sanitize(p).approach_offset_limit, kDefaultApproachOffsetLimit);
+    p.approach_offset_limit = 0.5;
+    EXPECT_DOUBLE_EQ(sanitize(p).approach_offset_limit, 0.5);
+}
+
+TEST(ApproachFollow, LimitZeroKeepsTheLegacyTurnInPlaceBehaviour) {
+    const FollowParams p = limitParams(0.0);
+    for (double offset : {-1.0, -0.5, -0.05, 0.05, 0.5, 1.0}) {
+        const VelocityCommand c = computeFollowCommand(pixelAt(offset), 7.0, camera(), p);
+        EXPECT_DOUBLE_EQ(c.forward_m_s, 0.0) << offset;
+        EXPECT_DOUBLE_EQ(c.right_m_s, 0.0);
+        EXPECT_NE(c.yawspeed_deg_s, 0.0);
+    }
+    // Centred: moves as before.
+    EXPECT_NEAR(computeFollowCommand(960.0, 7.0, camera(), p).forward_m_s, 0.35, 1e-12);
+}
+
+TEST(ApproachFollow, OffCentreTargetGetsYawAndAScaledForwardSpeed) {
+    const FollowParams p = limitParams(0.5);
+    const double centred = computeFollowCommand(960.0, 7.0, camera(), p).forward_m_s;
+    ASSERT_NEAR(centred, 0.35, 1e-12);
+    const VelocityCommand c = computeFollowCommand(pixelAt(0.25), 7.0, camera(), p);
+    EXPECT_NEAR(c.forward_m_s, 0.5 * centred, 1e-12);
+    EXPECT_NEAR(c.yawspeed_deg_s, 0.25 * p.yaw_gain * p.max_yaw_rate_deg_s, 1e-9);
+    EXPECT_DOUBLE_EQ(c.right_m_s, 0.0);
+    for (double offset : {0.1, 0.2, 0.3, 0.4}) {
+        const VelocityCommand s = computeFollowCommand(pixelAt(offset), 7.0, camera(), p);
+        EXPECT_NEAR(s.forward_m_s, approachShare(offset, p) * centred, 1e-12) << offset;
+        EXPECT_GT(s.yawspeed_deg_s, 0.0);
+    }
+}
+
+TEST(ApproachFollow, ForwardIsZeroAtAndBeyondTheLimitButYawContinues) {
+    const FollowParams p = limitParams(0.5);
+    for (double offset : {0.5, 0.75, 1.0}) {
+        const VelocityCommand c = computeFollowCommand(pixelAt(offset), 9.0, camera(), p);
+        EXPECT_DOUBLE_EQ(c.forward_m_s, 0.0) << offset;
+        EXPECT_GT(c.yawspeed_deg_s, 0.0);
+    }
+}
+
+TEST(ApproachFollow, LeftAndRightAreMirrorImages) {
+    const FollowParams p = limitParams(0.5);
+    for (double offset : {0.05, 0.2, 0.4, 0.6}) {
+        const VelocityCommand r = computeFollowCommand(pixelAt(offset), 8.0, camera(), p);
+        const VelocityCommand l = computeFollowCommand(pixelAt(-offset), 8.0, camera(), p);
+        EXPECT_NEAR(r.forward_m_s, l.forward_m_s, 1e-12);
+        EXPECT_NEAR(r.yawspeed_deg_s, -l.yawspeed_deg_s, 1e-12);
+        EXPECT_GT(r.yawspeed_deg_s, 0.0);
+    }
+}
+
+TEST(ApproachFollow, RetreatWhenTooCloseIsScaledToo) {
+    const FollowParams p = limitParams(0.5);
+    const double centred = computeFollowCommand(960.0, 4.0, camera(), p).forward_m_s;
+    ASSERT_LT(centred, 0.0);
+    const VelocityCommand c = computeFollowCommand(pixelAt(0.25), 4.0, camera(), p);
+    EXPECT_NEAR(c.forward_m_s, 0.5 * centred, 1e-12);
+    EXPECT_DOUBLE_EQ(computeFollowCommand(pixelAt(0.5), 4.0, camera(), p).forward_m_s, 0.0);
+}
+
+TEST(ApproachFollow, InsideTheDistanceHoldDeadbandForwardStaysZero) {
+    const FollowParams p = limitParams(0.5);
+    for (double offset : {0.0, 0.1, 0.25}) {
+        for (double d : {5.8, 6.0, 6.2, 6.0 + kDistanceHoldDeadbandM}) {
+            EXPECT_DOUBLE_EQ(computeFollowCommand(pixelAt(offset), d, camera(), p).forward_m_s,
+                             0.0) << offset << " " << d;
+        }
+    }
+}
+
+TEST(ApproachFollow, NoDistanceMeansYawOnly) {
+    const FollowParams p = limitParams(0.5);
+    const VelocityCommand c = computeFollowCommand(pixelAt(0.25), std::nullopt, camera(), p);
+    EXPECT_DOUBLE_EQ(c.forward_m_s, 0.0);
+    EXPECT_DOUBLE_EQ(c.right_m_s, 0.0);
+    EXPECT_GT(c.yawspeed_deg_s, 0.0);
+}
+
+TEST(ApproachFollow, CentredPixelNoiseStillGivesNoYaw) {
+    const FollowParams p = limitParams(0.5);
+    const VelocityCommand c =
+        computeFollowCommand(pixelAt(kTargetCenterDeadband), 7.0, camera(), p);
+    EXPECT_DOUBLE_EQ(c.yawspeed_deg_s, 0.0);
+    EXPECT_NEAR(c.forward_m_s, 0.35, 1e-12);
+}
+
+TEST(ApproachFollow, SpeedNeverExceedsTheForwardLimitOrTheStoppingCap) {
+    FollowParams raw;
+    raw.approach_offset_limit = 1.0;
+    raw.forward_gain = 2.0;
+    raw.max_forward_m_s = 3.0;
+    raw.safe_distance_m = 4.0;
+    raw.min_distance_m = 4.0;
+    raw.max_forward_accel_m_s2 = 2.0;
+    const FollowParams p = sanitize(raw);
+    for (double limit : {0.0, 0.3, 0.5, 1.0}) {
+        FollowParams q = p;
+        q.approach_offset_limit = limit;
+        for (int i = -20; i <= 20; ++i) {
+            for (double d : {4.0, 4.5, 5.0, 6.0, 9.0}) {
+                const VelocityCommand c =
+                    computeFollowCommand(pixelAt(i / 20.0), d, camera(), q);
+                const double dc = clamp(d, q.min_distance_m, q.max_distance_m);
+                EXPECT_LE(c.forward_m_s, q.max_forward_m_s + 1e-12);
+                EXPECT_GE(c.forward_m_s, -q.max_forward_m_s - 1e-12);
+                EXPECT_LE(c.forward_m_s, stoppingSpeedCap(dc, q) + 1e-12)
+                    << limit << " " << i << " " << d;
+            }
+        }
+    }
+    // The cap really bites: 0.5 m of room allows ~0.73 m/s although the gain asks for 1 m/s.
+    FollowParams q = p;
+    q.approach_offset_limit = 0.5;
+    const VelocityCommand c = computeFollowCommand(960.0, 4.5, camera(), q);
+    EXPECT_NEAR(c.forward_m_s, stoppingSpeedCap(4.5, q), 1e-12);
+    EXPECT_LT(stoppingSpeedCap(4.5, q), 1.0);
+}
+
+// ---------- arrival braking (hold_brake_accel_m_s2, holdArrivalSpeedCap) ----------
+
+namespace {
+
+FollowParams brakeParams(double brake_accel, double safe_m = 10.0) {
+    FollowParams p;
+    p.safe_distance_m = safe_m;
+    p.max_distance_m = 30.0;
+    p.max_forward_m_s = 6.5;
+    p.forward_gain = 0.8;
+    p.max_forward_accel_m_s2 = 2.0;
+    p.command_smoothing_s = 0.1;
+    p.hold_brake_accel_m_s2 = brake_accel;
+    return sanitize(p);
+}
+
+double holdCapFormula(double distance_m, const FollowParams& p) {
+    const double a = p.hold_brake_accel_m_s2;
+    const double room = std::max(0.0, distance_m - p.safe_distance_m);
+    const double t = kStopReactionS;
+    return std::min(p.max_forward_m_s, a * (-t + std::sqrt(t * t + 2.0 * room / a)));
+}
+
+}  // namespace
+
+TEST(HoldBrake, IsOffByDefault) {
+    EXPECT_DOUBLE_EQ(kDefaultHoldBrakeAccelMps2, 0.0);
+    EXPECT_DOUBLE_EQ(FollowParams{}.hold_brake_accel_m_s2, 0.0);
+    EXPECT_DOUBLE_EQ(sanitize(FollowParams{}).hold_brake_accel_m_s2, 0.0);
+}
+
+TEST(HoldBrake, SanitizeClampsToZeroAndTheAccelCeiling) {
+    FollowParams p;
+    p.hold_brake_accel_m_s2 = -1.0;
+    EXPECT_DOUBLE_EQ(sanitize(p).hold_brake_accel_m_s2, 0.0);
+    p.hold_brake_accel_m_s2 = 99.0;
+    EXPECT_DOUBLE_EQ(sanitize(p).hold_brake_accel_m_s2, kForwardAccelCeilingMps2);
+    p.hold_brake_accel_m_s2 = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_DOUBLE_EQ(sanitize(p).hold_brake_accel_m_s2, kDefaultHoldBrakeAccelMps2);
+    p.hold_brake_accel_m_s2 = std::numeric_limits<double>::infinity();
+    EXPECT_DOUBLE_EQ(sanitize(p).hold_brake_accel_m_s2, kDefaultHoldBrakeAccelMps2);
+    p.hold_brake_accel_m_s2 = 1.5;
+    EXPECT_DOUBLE_EQ(sanitize(p).hold_brake_accel_m_s2, 1.5);
+}
+
+TEST(HoldBrake, CapIsMaxForwardWhenOff) {
+    const FollowParams p = brakeParams(0.0);
+    for (double d : {0.0, 5.0, 10.0, 12.0, 30.0}) {
+        EXPECT_DOUBLE_EQ(holdArrivalSpeedCap(d, p), p.max_forward_m_s) << d;
+    }
+}
+
+TEST(HoldBrake, CapIsMaxForwardForANonFiniteDistance) {
+    const FollowParams p = brakeParams(1.5);
+    EXPECT_DOUBLE_EQ(holdArrivalSpeedCap(std::numeric_limits<double>::quiet_NaN(), p),
+                     p.max_forward_m_s);
+    EXPECT_DOUBLE_EQ(holdArrivalSpeedCap(std::numeric_limits<double>::infinity(), p),
+                     p.max_forward_m_s);
+    EXPECT_DOUBLE_EQ(holdArrivalSpeedCap(-std::numeric_limits<double>::infinity(), p),
+                     p.max_forward_m_s);
+}
+
+TEST(HoldBrake, CapIsZeroAtAndInsideTheSafeDistance) {
+    const FollowParams p = brakeParams(1.5);
+    EXPECT_NEAR(holdArrivalSpeedCap(p.safe_distance_m, p), 0.0, 1e-12);
+    EXPECT_NEAR(holdArrivalSpeedCap(p.safe_distance_m - 0.01, p), 0.0, 1e-12);
+    EXPECT_NEAR(holdArrivalSpeedCap(p.safe_distance_m - 5.0, p), 0.0, 1e-12);
+    EXPECT_NEAR(holdArrivalSpeedCap(0.0, p), 0.0, 1e-12);
+    EXPECT_NEAR(holdArrivalSpeedCap(-3.0, p), 0.0, 1e-12);
+}
+
+TEST(HoldBrake, CapMatchesTheFormulaAtSeveralDistances) {
+    const FollowParams p = brakeParams(1.5);
+    for (double d : {10.1, 10.5, 11.0, 12.0, 14.0, 17.0, 20.0, 25.0, 30.0}) {
+        EXPECT_NEAR(holdArrivalSpeedCap(d, p), holdCapFormula(d, p), 1e-12) << d;
+    }
+    // Hand-computed: room 2 m, a 1.5, t 0.5 -> 1.5 * (-0.5 + sqrt(0.25 + 8/3)).
+    EXPECT_NEAR(holdArrivalSpeedCap(12.0, p), 1.5 * (-0.5 + std::sqrt(0.25 + 4.0 / 1.5)), 1e-12);
+}
+
+TEST(HoldBrake, CapIsMonotonicNonDecreasingInDistance) {
+    const FollowParams p = brakeParams(1.5);
+    double prev = holdArrivalSpeedCap(0.0, p);
+    for (double d = 0.0; d <= 40.0; d += 0.05) {
+        const double v = holdArrivalSpeedCap(d, p);
+        EXPECT_GE(v, prev - 1e-12) << d;
+        prev = v;
+    }
+}
+
+TEST(HoldBrake, CapNeverExceedsMaxForwardAndSaturatesFarAway) {
+    for (double a : {0.1, 0.5, 1.5, 3.0, 5.0}) {
+        const FollowParams p = brakeParams(a);
+        for (double d = 0.0; d <= 100.0; d += 0.5) {
+            const double v = holdArrivalSpeedCap(d, p);
+            EXPECT_LE(v, p.max_forward_m_s) << a << " " << d;
+            EXPECT_GE(v, 0.0) << a << " " << d;
+        }
+        EXPECT_DOUBLE_EQ(holdArrivalSpeedCap(1000.0, p), p.max_forward_m_s);
+    }
+}
+
+TEST(HoldBrake, CappedSpeedCanStopWithinTheRoomAfterTheReactionTime) {
+    for (double a : {0.2, 0.5, 1.0, 1.5, 2.0, 3.5, 5.0}) {
+        const FollowParams p = brakeParams(a);
+        for (double d = p.safe_distance_m; d <= 30.0; d += 0.1) {
+            const double v = holdArrivalSpeedCap(d, p);
+            const double room = d - p.safe_distance_m;
+            EXPECT_LE(v * kStopReactionS + v * v / (2.0 * a), room + 1e-9) << a << " " << d;
+        }
+    }
+}
+
+TEST(HoldBrake, CapApproachUnchangedWithDefaultParams) {
+    const FollowParams p = sanitize(FollowParams{});
+    for (double d : {0.0, 4.0, 4.5, 6.0, 9.0, 20.0}) {
+        for (double v : {-0.7, 0.0, 0.1, 0.4, 0.7}) {
+            const double old_value = v > 0.0 ? std::min(v, stoppingSpeedCap(d, p)) : v;
+            EXPECT_DOUBLE_EQ(capApproach(v, d, p), old_value) << d << " " << v;
+        }
+    }
+}
+
+TEST(HoldBrake, CapApproachIsBelowBothCapsWhenOn) {
+    const FollowParams p = brakeParams(1.5);
+    for (double d = 4.0; d <= 30.0; d += 0.25) {
+        const double out = capApproach(p.max_forward_m_s, d, p);
+        EXPECT_LE(out, stoppingSpeedCap(d, p) + 1e-12) << d;
+        EXPECT_LE(out, holdArrivalSpeedCap(d, p) + 1e-12) << d;
+        EXPECT_NEAR(out, std::min(stoppingSpeedCap(d, p), holdArrivalSpeedCap(d, p)), 1e-12);
+        // A smaller wanted speed passes unchanged when it is under both caps.
+        const double low = 0.5 * out;
+        EXPECT_DOUBLE_EQ(capApproach(low, d, p), low);
+    }
+}
+
+TEST(HoldBrake, CapApproachLeavesRetreatSpeedsUntouched) {
+    const FollowParams p = brakeParams(1.5);
+    for (double d : {0.0, 4.0, 9.0, 10.0, 20.0}) {
+        for (double v : {-6.5, -2.0, -0.1, 0.0}) {
+            EXPECT_DOUBLE_EQ(capApproach(v, d, p), v) << d << " " << v;
+        }
+    }
+}
+
+TEST(HoldBrake, FollowForwardNeverExceedsTheArrivalCap) {
+    const FollowParams p = brakeParams(1.5);
+    bool capped_somewhere = false;
+    for (double d = 4.0; d <= 30.0; d += 0.1) {
+        const VelocityCommand c = computeFollowCommand(960.0, d, camera(), p);
+        EXPECT_LE(c.forward_m_s, holdArrivalSpeedCap(d, p) + 1e-12) << d;
+        EXPECT_LE(c.forward_m_s, stoppingSpeedCap(d, p) + 1e-12) << d;
+        const double plain = std::clamp((d - p.safe_distance_m) * p.forward_gain,
+                                        -p.max_forward_m_s, p.max_forward_m_s);
+        if (d > p.safe_distance_m + kDistanceHoldDeadbandM &&
+            c.forward_m_s < plain - 1e-9) {
+            capped_somewhere = true;
+        }
+    }
+    EXPECT_TRUE(capped_somewhere);
+}
+
+TEST(HoldBrake, FollowForwardIsStillZeroInsideTheDistanceDeadband) {
+    const FollowParams p = brakeParams(1.5);
+    for (double off : {-0.29, -0.1, 0.0, 0.1, 0.29}) {
+        const VelocityCommand c = computeFollowCommand(960.0, p.safe_distance_m + off, camera(), p);
+        EXPECT_DOUBLE_EQ(c.forward_m_s, 0.0) << off;
+    }
+}
+
+TEST(HoldBrake, FollowRetreatIsUnchangedByTheCap) {
+    const FollowParams on = brakeParams(1.5);
+    const FollowParams off = brakeParams(0.0);
+    for (double d : {4.0, 5.0, 7.0, 9.5}) {
+        const VelocityCommand a = computeFollowCommand(960.0, d, camera(), on);
+        const VelocityCommand b = computeFollowCommand(960.0, d, camera(), off);
+        EXPECT_LT(a.forward_m_s, 0.0) << d;
+        EXPECT_DOUBLE_EQ(a.forward_m_s, b.forward_m_s) << d;
+    }
+}
+
+TEST(HoldBrake, OrbitForwardNeverExceedsTheArrivalCap) {
+    const FollowParams p = brakeParams(1.5);
+    const OrbitParams o = sanitize(OrbitParams{});
+    for (double d = 4.0; d <= 30.0; d += 0.1) {
+        OrbitState state;
+        const VelocityCommand c = computeOrbitCommand(960.0, d, camera(), p, o, state, 0.05);
+        EXPECT_LE(c.forward_m_s, holdArrivalSpeedCap(d, p) + 1e-12) << d;
+        EXPECT_LE(c.forward_m_s, stoppingSpeedCap(d, p) + 1e-12) << d;
+    }
+    OrbitState state;
+    const VelocityCommand at = computeOrbitCommand(960.0, p.safe_distance_m, camera(), p, o,
+                                                   state, 0.05);
+    EXPECT_NEAR(at.forward_m_s, 0.0, 1e-12);
+}
+
+// ---------- closed loop: arriving fast at the hold distance ----------
+
+namespace {
+
+struct ArrivalResult {
+    double min_distance_m;
+    double final_distance_m;
+    double max_speed_m_s;
+};
+
+// Point-mass drone closing on a stationary person. Starts at 20 m moving at 2 m/s (a handover in
+// flight). The controller runs every 50 ms, its limited command reaches the vehicle after 0.3 s.
+ArrivalResult simulateArrival(double brake_accel) {
+    FollowParams p;
+    p.safe_distance_m = 10.0;
+    p.max_distance_m = 30.0;
+    p.max_forward_m_s = 6.5;
+    p.forward_gain = 0.8;
+    p.max_forward_accel_m_s2 = 2.0;
+    p.command_smoothing_s = 0.1;
+    p.hold_brake_accel_m_s2 = brake_accel;
+    p = sanitize(p);
+
+    constexpr double kDt = 0.05;
+    constexpr double kDelayS = 0.3;
+    constexpr double kEndS = 90.0;
+    constexpr double kStartSpeed = 2.0;
+    const size_t delay_steps = static_cast<size_t>(std::lround(kDelayS / kDt));
+
+    CommandLimiter limiter;
+    VelocityCommand start;
+    start.forward_m_s = kStartSpeed;
+    (void)limiter.apply(start, p, 0.0);  // dt 0: start from the current speed instead of rest
+    std::vector<double> in_flight(delay_steps, kStartSpeed);  // commands not yet applied
+    size_t head = 0;
+
+    double distance = 20.0;
+    ArrivalResult r{distance, distance, 0.0};
+    for (double time = 0.0; time < kEndS; time += kDt) {
+        const VelocityCommand wanted = computeFollowCommand(960.0, distance, camera(), p);
+        const VelocityCommand sent = limiter.apply(wanted, p, kDt);
+        const double speed = in_flight[head];  // what was sent kDelayS ago
+        in_flight[head] = sent.forward_m_s;
+        head = (head + 1) % in_flight.size();
+        distance -= speed * kDt;
+        r.min_distance_m = std::min(r.min_distance_m, distance);
+        r.max_speed_m_s = std::max(r.max_speed_m_s, speed);
+    }
+    r.final_distance_m = distance;
+    return r;
+}
+
+}  // namespace
+
+TEST(HoldBrakeClosedLoop, CappedArrivalOvershootsByLessThanOneMetreAndSettles) {
+    const ArrivalResult on = simulateArrival(1.5);
+    RecordProperty("min_distance_capped_m", std::to_string(on.min_distance_m));
+    RecordProperty("final_distance_capped_m", std::to_string(on.final_distance_m));
+    std::cout << "[ numbers  ] cap on : min " << on.min_distance_m << " m, final "
+              << on.final_distance_m << " m, peak speed " << on.max_speed_m_s << " m/s\n";
+    EXPECT_GE(on.min_distance_m, 9.0);
+    EXPECT_NEAR(on.final_distance_m, 10.0, 0.5);
+}
+
+TEST(HoldBrakeClosedLoop, CapOvershootsNoMoreThanWithoutIt) {
+    const ArrivalResult on = simulateArrival(1.5);
+    const ArrivalResult off = simulateArrival(0.0);
+    std::cout << "[ numbers  ] cap off: min " << off.min_distance_m << " m, final "
+              << off.final_distance_m << " m, peak speed " << off.max_speed_m_s << " m/s\n";
+    EXPECT_GE(on.min_distance_m, off.min_distance_m);
 }

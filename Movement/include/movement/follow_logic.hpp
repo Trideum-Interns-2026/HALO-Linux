@@ -72,6 +72,13 @@ constexpr double kYawAccelCeilingDegS2 = 360.0;
 // Low-pass time constant (s) applied after the acceleration limit, so acceleration itself changes
 // smoothly (bounded jerk) instead of stepping. 0 = off. It only lags the command, never exceeds it.
 constexpr double kDefaultCommandSmoothingS = 0.0;
+// Follow mode: image offset (0..1 of the half width) at which the approach speed has faded to
+// zero. 0 = turn in place until the person is centred, then move (the original behaviour).
+constexpr double kDefaultApproachOffsetLimit = 0.0;
+constexpr double kApproachOffsetLimitCeiling = 1.0;
+// Deceleration (m/s^2) the approach is planned around so the drone arrives at the safe distance
+// without overshooting it. 0 = off: the approach speed is the plain gain * range error.
+constexpr double kDefaultHoldBrakeAccelMps2 = 0.0;
 constexpr double kCommandSmoothingCeilingS = 2.0;
 
 struct FollowParams {
@@ -94,6 +101,8 @@ struct FollowParams {
     double max_strafe_accel_m_s2{kDefaultAccelLimit};
     double max_yaw_accel_deg_s2{kDefaultAccelLimit};
     double command_smoothing_s{kDefaultCommandSmoothingS};   // low-pass time constant, 0 = off
+    double approach_offset_limit{kDefaultApproachOffsetLimit};  // 0 = turn first, then move
+    double hold_brake_accel_m_s2{kDefaultHoldBrakeAccelMps2};   // 0 = no arrival braking plan
     double person_height_m{kDefaultPersonHeightM};
     double head_clearance_m{kDefaultHeadClearanceM};
     double vertical_gain{kDefaultVerticalGain};  // down m/s per metre of altitude error
@@ -175,6 +184,10 @@ struct CameraGeometry {
                                    kYawAccelCeilingDegS2);
     p.command_smoothing_s = clamp(fin(p.command_smoothing_s, kDefaultCommandSmoothingS), 0.0,
                                   kCommandSmoothingCeilingS);
+    p.approach_offset_limit = clamp(fin(p.approach_offset_limit, kDefaultApproachOffsetLimit),
+                                    0.0, kApproachOffsetLimitCeiling);
+    p.hold_brake_accel_m_s2 = clamp(fin(p.hold_brake_accel_m_s2, kDefaultHoldBrakeAccelMps2),
+                                    0.0, kForwardAccelCeilingMps2);
     p.person_height_m = clamp(fin(p.person_height_m, kDefaultPersonHeightM), 0.5, 3.0);
     p.head_clearance_m = clamp(fin(p.head_clearance_m, kDefaultHeadClearanceM), 0.0, 10.0);
     p.vertical_gain = clamp(fin(p.vertical_gain, kDefaultVerticalGain), 0.0, 1.0);
@@ -210,8 +223,6 @@ struct CameraGeometry {
     return clamp((target_x_px - c.center_x_px) / (c.width_px * 0.5), -1.0, 1.0);
 }
 
-// Target in view: turn in place until the target is centred, then approach or retreat to the
-// safe distance. A deadband avoids chasing pixel and range noise around the hold point.
 // Fastest approach speed from which the drone can still stop before min_distance_m: it keeps
 // closing at v for kStopReactionS (perception, tracking and command latency), then brakes at
 // max_forward_accel_m_s2, so v * t + v^2 / (2 a) <= distance - min_distance. With no
@@ -227,13 +238,47 @@ struct CameraGeometry {
     return std::min(p.max_forward_m_s, v);
 }
 
-// Approach (positive forward) speed capped so the drone can stop short of min_distance_m.
-[[nodiscard]] inline double capApproach(double forward_m_s, double distance_m,
-                                        const FollowParams& p) {
-    return forward_m_s > 0.0 ? std::min(forward_m_s, stoppingSpeedCap(distance_m, p))
-                             : forward_m_s;
+// Fastest approach speed from which the drone can still stop AT the safe distance, braking at
+// hold_brake_accel_m_s2 after kStopReactionS of latency. A plain gain * error asks for more
+// braking than the acceleration limit allows when it arrives fast, and the drone then sails
+// past the hold point (and can lose the person under the camera). 0 = off: no cap.
+[[nodiscard]] inline double holdArrivalSpeedCap(double distance_m, const FollowParams& p) {
+    const double a = p.hold_brake_accel_m_s2;
+    if (!(a > 0.0) || !isFinite(distance_m)) {
+        return p.max_forward_m_s;
+    }
+    const double room_m = std::max(0.0, distance_m - p.safe_distance_m);
+    const double t = kStopReactionS;
+    return std::min(p.max_forward_m_s, a * (-t + std::sqrt(t * t + 2.0 * room_m / a)));
 }
 
+// Approach (positive forward) speed capped so the drone can stop short of min_distance_m and,
+// when hold_brake_accel_m_s2 is set, arrive at the safe distance without overshooting.
+[[nodiscard]] inline double capApproach(double forward_m_s, double distance_m,
+                                        const FollowParams& p) {
+    return forward_m_s > 0.0
+               ? std::min({forward_m_s, stoppingSpeedCap(distance_m, p),
+                           holdArrivalSpeedCap(distance_m, p)})
+               : forward_m_s;
+}
+
+// Share (0..1) of the range speed allowed while the target is `offset` (|normalised|, 0..1) off
+// the image centre. Inside the centre deadband: all of it. Outside, with approach_offset_limit
+// 0: none (turn in place first); otherwise it fades linearly to zero at the limit, so the drone
+// keeps moving while it turns instead of stopping every time the person drifts off centre.
+[[nodiscard]] inline double approachShare(double offset, const FollowParams& p) {
+    if (offset <= kTargetCenterDeadband) {
+        return 1.0;
+    }
+    if (!(p.approach_offset_limit > 0.0)) {
+        return 0.0;
+    }
+    return clamp(1.0 - offset / p.approach_offset_limit, 0.0, 1.0);
+}
+
+// Target in view: turn toward the target and approach or retreat to the safe distance. Deadbands
+// avoid chasing pixel and range noise around the hold point. The range speed is scaled by
+// approachShare: by default the drone turns in place until the target is centred, then moves.
 [[nodiscard]] inline VelocityCommand computeFollowCommand(
     double target_x_px, std::optional<double> distance_m, const CameraGeometry& camera,
     const FollowParams& p) {
@@ -242,15 +287,15 @@ struct CameraGeometry {
     if (std::abs(normalized) > kTargetCenterDeadband) {
         cmd.yawspeed_deg_s = clamp(normalized * p.yaw_gain * p.max_yaw_rate_deg_s,
                                    -p.max_yaw_rate_deg_s, p.max_yaw_rate_deg_s);
-        return cmd;
     }
-
-    if (distance_m) {
+    const double share = approachShare(std::abs(normalized), p);
+    if (distance_m && share > 0.0) {
         const double d = clamp(*distance_m, p.min_distance_m, p.max_distance_m);
         const double distance_error = d - p.safe_distance_m;  // + = too far = move forward
         if (std::abs(distance_error) > kDistanceHoldDeadbandM) {
             cmd.forward_m_s = capApproach(
-                clamp(distance_error * p.forward_gain, -p.max_forward_m_s, p.max_forward_m_s),
+                share * clamp(distance_error * p.forward_gain, -p.max_forward_m_s,
+                              p.max_forward_m_s),
                 d, p);
         }
     }

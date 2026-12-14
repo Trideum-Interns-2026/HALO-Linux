@@ -39,6 +39,10 @@ MovementNode::MovementNode(std::unique_ptr<VehicleInterface> vehicle,
     requested.max_yaw_accel_deg_s2 = declare_parameter("max_yaw_accel_deg_s2", kDefaultAccelLimit);
     requested.command_smoothing_s =
         declare_parameter("command_smoothing_s", kDefaultCommandSmoothingS);
+    requested.approach_offset_limit =
+        declare_parameter("approach_offset_limit", kDefaultApproachOffsetLimit);
+    requested.hold_brake_accel_m_s2 =
+        declare_parameter("hold_brake_accel_m_s2", kDefaultHoldBrakeAccelMps2);
     requested.person_height_m =
         declare_parameter("person_height_m", kDefaultPersonHeightM);
     requested.head_clearance_m =

@@ -3,11 +3,13 @@ import math
 import pytest
 
 from ui.telemetry_mapper import (
+    BOOT_CLOCK_LIMIT_US,
     build_telemetry,
     encode_payload,
     is_fresh,
     is_valid_position,
     position_distance_m,
+    same_px4_clock,
 )
 
 DRONE = (34.73, -86.58, 120.0)
@@ -51,6 +53,17 @@ def test_drone_and_person():
 def test_drone_only_leaves_target_out():
     payload = build_telemetry(DRONE, None)
     assert payload == {"latitude": 34.73, "longitude": -86.58, "altitude_m": 120.0}
+
+
+@pytest.mark.parametrize("timestamp_us, takeoff_us, same", [
+    (11_250_000, 10_000_000, True),                              # both since boot
+    (1_797_274_615_000_000, 10_000_000, False),                  # wall clock against boot
+    (1_797_274_615_000_000, 1_797_274_600_000_000, True),        # both wall clock
+    (BOOT_CLOCK_LIMIT_US - 1, 10_000_000, True),                 # just under the limit
+    (BOOT_CLOCK_LIMIT_US, 10_000_000, False),                    # exactly at it
+])
+def test_same_px4_clock(timestamp_us, takeoff_us, same):
+    assert same_px4_clock(timestamp_us, takeoff_us) is same
 
 
 def test_battery_and_flight_time_are_included_without_extra_health_fields():

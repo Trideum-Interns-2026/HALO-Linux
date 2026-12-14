@@ -69,7 +69,7 @@ VS Code on its monitor.
 
 ## 3. Host: bring up the shared Triton inference server (once)
 
-One Triton container serves one TensorRT YOLOv8n engine to every
+One Triton container serves one TensorRT YOLO engine (YOLO26x) to every
 developer's container. Build the engine **on the Spark** (engines are not
 portable across GPU/driver/TensorRT versions), then start the server.
 

@@ -19,8 +19,9 @@ Finds the person in each camera frame using the shared Triton YOLO server, and p
 | `model_name` | `yolo_person` | Triton model to call |
 | `min_confidence` | `0.7` | score needed to START tracking a person (trees scored about 0.6) |
 | `keep_confidence` | `0.5` | score that keeps an already confirmed person tracked (never above `min_confidence`) |
-| `confirm_frames` | `3` | consecutive overlapping frames at `min_confidence` before the first `Detection` (about 66 ms at 30 Hz) |
+| `confirm_frames` | `3` | consecutive overlapping frames at `min_confidence` before the first `Detection` (about 70 ms at 30 Hz) |
 | `max_missed_frames` | `5` | frames without a match before the track is dropped; nothing is published while missed |
+| `reconfirm_frames` | `45` | frames a tracked box may go without scoring `min_confidence` again before it is dropped (0 = never); lets go of a tree that scored high for a moment |
 | `match_iou` | `0.2` | box overlap with the previous frame that counts as the same person |
 | `min_box_height_frac` | `0.03` | boxes shorter than this fraction of the frame height are not people |
 | `min_aspect`, `max_aspect` | `1.2`, `6.0` | allowed box height / width; wide, round shapes (tree canopies) are rejected |
@@ -106,10 +107,14 @@ virtualenv. They need `python3-tk`, and `python3-protobuf` for smooth updates.
 python3 Perception/scripts/bench_cpu_stages.py     # CPU stages on 1080p frames, no sim/Triton (about 2.5 ms)
 perceive timing_report_s:=5.0                      # live: fps and ms per stage in the detector log
 ```
-The detector logs `timing: 30.0 fps (mean/max) | decode ..., preprocess ..., total ..., triton ...`.
-If `triton` is above about 15 ms, serve a smaller model (`MODEL=yolov8m ./infra/triton/build_engine.sh`).
-Tree false positives: raise `min_confidence` toward the gap between tree and person scores, or
-tighten `min_aspect`. A box that lags on a fast person: raise `smoothing_alpha`/`smoothing_beta`.
+The detector logs `timing: 30.0 fps (mean/max) | decode ..., preprocess ..., total ..., triton ... |
+published N frames; person strong in A, weak in B, absent in C`: how many frames had a box at
+`min_confidence` (strong), only below it (weak) or none, and how many produced a `Detection`.
+The served model is YOLO26x. If `triton` is too slow for the frame budget, serve a smaller one
+(`MODEL=yolo26m ./infra/triton/build_engine.sh`); any model whose export is `[84, 8400]` fits.
+Tree false positives: lower `reconfirm_frames` or raise `confirm_frames` (5 frames starved the
+follow of detections in the Big Spring sim, so measure with the counts above), raise `min_confidence`
+toward the gap between tree and person scores, or tighten `min_aspect`. A box that lags on a fast person: raise `smoothing_alpha`/`smoothing_beta`.
 Frames dropped by the worker show up as a detector fps below the camera fps.
 
 ## Test

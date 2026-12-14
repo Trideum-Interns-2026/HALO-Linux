@@ -51,6 +51,9 @@ ap.add_argument("--lat", type=float, default=34.7293, help="latitude of the orig
 ap.add_argument("--lon", type=float, default=-86.5869, help="longitude of the origin, deg")
 ap.add_argument("--elev", type=float, default=186.0,
                 help="elevation of the origin, m above the WGS84 ellipsoid")
+ap.add_argument("--sky", default="skybox/kloofendal_48d_partly_cloudy_puresky_1k_cubemap.dds",
+                help="sky cubemap (DDS, made by gen_skybox.py), relative to the Worlds folder; "
+                     "'' for a plain background")
 ap.add_argument("--buffer", type=float, default=30.0,
                 help="meters around each level where it starts loading")
 ap.add_argument("--z-pad", type=float, default=100.0,
@@ -166,6 +169,10 @@ if args.performer:
         <geometry><box><size>2 2 2</size></box></geometry>
       </performer>"""
 
+sky = ""
+if args.sky:
+    sky = f"      <sky>\n        <cubemap_uri>{args.sky}</cubemap_uri>\n      </sky>\n"
+
 world = f"""<?xml version="1.0"?>
 <sdf version="1.9">
   <world name="{args.world_name}">
@@ -202,7 +209,7 @@ world = f"""<?xml version="1.0"?>
       <ambient>0.6 0.6 0.6 1</ambient>
       <background>0.7 0.8 1 1</background>
       <shadows>false</shadows>
-    </scene>
+{sky}    </scene>
 
     <!-- Sun: directional light from the south-east, high in the sky, with shadows off for speed. -->
     <light type="directional" name="sun">

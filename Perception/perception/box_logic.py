@@ -98,26 +98,37 @@ class TrackGate:
     - Once tracking, it keeps following the candidate that overlaps the last box, even at a
       lower confidence (>= the caller's keep threshold), instead of jumping to a louder one.
     - After more than `max_missed` frames without a match the track is dropped.
+    - A track must keep earning its place: when its box has not scored >= start_confidence
+      for more than `reconfirm_frames` frames, it is dropped (0 = never). A tree that got through
+      on a few lucky frames and then sits at 0.5 to 0.6 is let go; a person scores high again.
     Returns None when nothing should be published (no "valid" flag, per AGENTS.md).
     """
 
-    def __init__(self, start_confidence, confirm_frames, max_missed, match_iou):
+    def __init__(self, start_confidence, confirm_frames, max_missed, match_iou,
+                 reconfirm_frames=0):
         self.start_confidence = float(start_confidence)
         self.confirm_frames = max(1, int(confirm_frames))
         self.max_missed = max(0, int(max_missed))
         self.match_iou = float(match_iou)
+        self.reconfirm_frames = max(0, int(reconfirm_frames))
         self.reset()
 
     def reset(self):
         self._box = None       # last box of the current track or pending track
         self._hits = 0         # consecutive confirming frames so far
         self._missed = 0       # consecutive frames without a match while tracking
+        self._weak = 0         # consecutive frames since the track last scored start_confidence
         self.confirmed = False
 
     def update(self, candidates):
         """Feed one frame's candidates [(conf, box)], best first; return (conf, box) or None."""
         if self.confirmed:
             match = self._best_overlap(candidates)
+            strong = match is not None and match[0] >= self.start_confidence
+            self._weak = 0 if strong else self._weak + 1
+            if self.reconfirm_frames and self._weak > self.reconfirm_frames:
+                self.reset()
+                return None
             if match is not None:
                 self._box, self._missed = match[1], 0
                 return match
@@ -136,7 +147,7 @@ class TrackGate:
             self._hits = 1
         self._box = best[1]
         if self._hits >= self.confirm_frames:
-            self.confirmed, self._missed = True, 0
+            self.confirmed, self._missed, self._weak = True, 0, 0
             return best
         return None
 
@@ -147,6 +158,14 @@ class TrackGate:
             if overlap >= self.match_iou and overlap > best_iou:
                 best, best_iou = cand, overlap
         return best
+
+
+def frame_strength(candidates, start_confidence):
+    """How well one frame saw a person: "strong" (a candidate could start a track), "weak"
+    (candidates, but all below start_confidence) or "none". For the periodic gate report."""
+    if not candidates:
+        return "none"
+    return "strong" if max(c[0] for c in candidates) >= start_confidence else "weak"
 
 
 # ---- smoothing and extrapolation --------------------------------------------------------------

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<sdf version="1.9">
+  <!-- x500_depth with its cameras on a 3-axis gimbal under the body (where PX4's x500_gimbal
+       carries one) instead of fixed to the frame. Opt-in: start PX4 with
+       PX4_SIM_MODEL=gz_x500_depth_gimbal and PX4_SYS_AUTOSTART=4002 (the x500_depth airframe).
+       Something must command the joints to stabilise it; the Big Spring mission script does.
+       The joint angles are published (joint_state) so that program can report where the
+       camera really points. -->
+  <model name="x500_depth_gimbal">
+    <include merge="true">
+      <uri>model://x500</uri>
+    </include>
+    <include merge="true">
+      <uri>model://gimbal_oakd</uri>
+      <pose>0 0 0.26 0 0 3.14</pose>
+    </include>
+    <joint name="GimbalAttachJoint" type="fixed">
+      <parent>base_link</parent>
+      <child>cgo3_mount_link</child>
+    </joint>
+    <plugin filename="gz-sim-joint-state-publisher-system"
+            name="gz::sim::systems::JointStatePublisher">
+      <joint_name>cgo3_horizontal_arm_joint</joint_name>
+      <joint_name>cgo3_camera_joint</joint_name>
+    </plugin>
+  </model>
+</sdf>
